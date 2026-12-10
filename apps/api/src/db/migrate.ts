@@ -468,6 +468,39 @@ CREATE TRIGGER ledger_entries_no_delete BEFORE DELETE ON ledger_entries
       revoked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
   `);
+
+    // ==========================================================================
+    // ADR-006 — Bi-Temporal Ledger Timestamps & Reconciliation Breaks
+    //
+    // Every posting carries two independent time axes:
+    //   effective_at — when the movement economically took place (value date)
+    //   recorded_at  — when the system learned about it (knowledge time)
+    // This answers "what was the balance on date X as we believed it then?" and
+    // lets late-arriving corrections land in the cut-off where they belong.
+    // Existing rows receive NOW() for both columns (semantic caveat documented
+    // in ADR-006: pre-ADR-006 history has no backdated effective dates).
+    // ==========================================================================
+    await tx.execute(sql`
+    ALTER TABLE ledger_transactions ADD COLUMN IF NOT EXISTS effective_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+    ALTER TABLE ledger_transactions ADD COLUMN IF NOT EXISTS recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+    CREATE INDEX IF NOT EXISTS ledger_tx_effective_at_idx ON ledger_transactions (effective_at);
+
+    CREATE TABLE IF NOT EXISTS reconciliation_breaks (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      account_id UUID REFERENCES accounts(id) ON DELETE CASCADE,
+      currency VARCHAR(3),
+      check_type VARCHAR(32) NOT NULL,
+      expected_balance_cents BIGINT NOT NULL,
+      folded_balance_cents BIGINT NOT NULL,
+      delta_cents BIGINT NOT NULL,
+      status VARCHAR(16) NOT NULL DEFAULT 'OPEN',
+      details JSONB NOT NULL DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      resolved_at TIMESTAMPTZ,
+      resolution_note TEXT
+    );
+    CREATE INDEX IF NOT EXISTS reconciliation_breaks_status_idx ON reconciliation_breaks (status);
+  `);
   });
 }
 

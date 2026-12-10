@@ -48,6 +48,9 @@ const EnvSchema = z.object({
   // ADR-005: Idempotency keys are a finite-window contract (Stripe uses 24h, settlement APIs 48h).
   // Records older than this window are purged so keys stop acting as permanent deduplication.
   IDEMPOTENCY_TTL_HOURS: z.coerce.number().int().min(1).default(24),
+  // ADR-006: how often the reconciliation worker folds the immutable ledger and
+  // compares it against materialized balances (drift detection).
+  RECONCILIATION_INTERVAL_MS: z.coerce.number().int().min(1000).default(60_000),
 });
 
 const parsed = EnvSchema.safeParse(process.env);

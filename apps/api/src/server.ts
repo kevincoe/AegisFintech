@@ -2,6 +2,7 @@ import { env } from './config/env.js';
 import { buildApp } from './app.js';
 import { seedDatabase } from './db/seed.js';
 import { startMarketTicker } from './modules/market/engine.js';
+import { runReconciliation } from './domain/reconciliation/reconcile.js';
 import { purgeExpiredIdempotencyRecords, purgeExpiredRevocations } from './core/retention.js';
 
 /**
@@ -20,11 +21,33 @@ function runRetentionSweep(): void {
   purgeExpiredRevocations().catch((err) => console.error('❌ Revocation retention sweep failed:', err));
 }
 
+/**
+ * ADR-006: periodic reconciliation worker — folds the immutable ledger and
+ * compares it against materialized balances (drift detection) plus the global
+ * closed-loop zero-sum tripwire. Runs at boot and on a fixed interval.
+ */
+function runReconciliationSafely(): void {
+  runReconciliation()
+    .then((summary) => {
+      if (summary.breaksOpened > 0 || summary.breaksResolved > 0) {
+        console.log(
+          `🔍 Reconciliation: ${summary.accountsChecked} accounts checked, ` +
+            `${summary.breaksOpened} break(s) opened, ${summary.breaksResolved} resolved, ` +
+            `${summary.openBreaksTotal} open.`
+        );
+      }
+    })
+    .catch((err) => console.error('❌ Reconciliation run failed:', err));
+}
+
 async function bootstrap() {
   await seedDatabase();
   const app = await buildApp({ logger: true });
 
   startMarketTicker(env.MARKET_TICK_INTERVAL_MS);
+
+  runReconciliationSafely();
+  setInterval(runReconciliationSafely, env.RECONCILIATION_INTERVAL_MS);
 
   runRetentionSweep();
   setInterval(runRetentionSweep, 3_600_000);

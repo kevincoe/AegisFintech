@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, lte } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import {
   accounts,
@@ -9,6 +9,7 @@ import {
   portfolios,
   savingsVaults,
 } from '../../db/schema.js';
+import { AppError } from '../../core/errors.js';
 import { requireAuth } from '../../core/auth.js';
 import { getFxRateScaled1e4 } from '../fx/rates.js';
 import type { CurrencyCode } from '@aegis/shared';
@@ -99,10 +100,26 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
    */
   app.get('/api/accounts/statement', { preHandler: [requireAuth] }, async (request) => {
     const userId = request.authUser!.id;
-    const { currency, limit = '30' } = request.query as {
+    const { currency, limit = '30', asOf: asOfParam } = request.query as {
       currency?: CurrencyCode;
       limit?: string;
+      asOf?: string;
     };
+
+    // ADR-006 bi-temporality: `?asOf=<ISO date>` returns the statement as the
+    // ledger understood it at that effective date (value time), reconstructed
+    // from immutable history — not from materialized balances.
+    let asOfDate: Date | undefined;
+    if (asOfParam) {
+      asOfDate = new Date(asOfParam);
+      if (Number.isNaN(asOfDate.getTime())) {
+        throw new AppError(
+          'VALIDATION_ERROR',
+          'Invalid asOf parameter — use an ISO 8601 date (e.g., 2026-06-01).',
+          400
+        );
+      }
+    }
 
     const userAccounts = await db
       .select()
@@ -114,30 +131,55 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
       : userAccounts;
 
     if (filteredAccounts.length === 0) {
-      return { transactions: [] };
+      return { asOf: asOfDate?.toISOString() ?? null, transactions: [] };
     }
 
     const userAccountIds = filteredAccounts.map((a) => a.id);
     const userAccountIdSet = new Set(userAccountIds);
+    const txLimit = Math.min(50, Math.max(1, Number(limit)));
 
-    // Find recent ledger entries touching the user's accounts
-    const matchingEntries = await db
-      .select({
-        transactionId: ledgerEntries.transactionId,
-        createdAt: ledgerEntries.createdAt,
-      })
-      .from(ledgerEntries)
-      .where(inArray(ledgerEntries.accountId, userAccountIds))
-      .orderBy(desc(ledgerEntries.createdAt))
-      .limit(Math.min(100, Math.max(5, Number(limit) * 2)));
+    let uniqueTxIds: string[];
 
-    const uniqueTxIds = [...new Set(matchingEntries.map((e) => e.transactionId))].slice(
-      0,
-      Math.min(50, Math.max(1, Number(limit)))
-    );
+    if (asOfDate) {
+      // As-of view: transactions touching the user's accounts whose effective_at
+      // is on or before the requested date, most recent effective date first.
+      // (GROUP BY instead of DISTINCT — Postgres requires ORDER BY expressions
+      // to appear in the select list for SELECT DISTINCT.)
+      const asOfRows = await db
+        .select({
+          id: ledgerTransactions.id,
+          effectiveAt: ledgerTransactions.effectiveAt,
+        })
+        .from(ledgerEntries)
+        .innerJoin(ledgerTransactions, eq(ledgerEntries.transactionId, ledgerTransactions.id))
+        .where(
+          and(
+            inArray(ledgerEntries.accountId, userAccountIds),
+            lte(ledgerTransactions.effectiveAt, asOfDate)
+          )
+        )
+        .groupBy(ledgerTransactions.id, ledgerTransactions.effectiveAt)
+        .orderBy(desc(ledgerTransactions.effectiveAt))
+        .limit(txLimit);
+
+      uniqueTxIds = asOfRows.map((row) => row.id);
+    } else {
+      // Find recent ledger entries touching the user's accounts
+      const matchingEntries = await db
+        .select({
+          transactionId: ledgerEntries.transactionId,
+          createdAt: ledgerEntries.createdAt,
+        })
+        .from(ledgerEntries)
+        .where(inArray(ledgerEntries.accountId, userAccountIds))
+        .orderBy(desc(ledgerEntries.createdAt))
+        .limit(Math.min(100, Math.max(5, Number(limit) * 2)));
+
+      uniqueTxIds = [...new Set(matchingEntries.map((e) => e.transactionId))].slice(0, txLimit);
+    }
 
     if (uniqueTxIds.length === 0) {
-      return { transactions: [] };
+      return { asOf: asOfDate?.toISOString() ?? null, transactions: [] };
     }
 
     const txRows = await db
@@ -183,6 +225,9 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
         idempotencyKey: tx.idempotencyKey,
         category: tx.category,
         description: tx.description,
+        reversesId: tx.reversesId,
+        effectiveAt: tx.effectiveAt.toISOString(),
+        recordedAt: tx.recordedAt.toISOString(),
         createdAt: tx.createdAt.toISOString(),
         metadata: tx.metadata,
         primaryImpact: {
@@ -195,6 +240,6 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
       };
     });
 
-    return { transactions };
+    return { asOf: asOfDate?.toISOString() ?? null, transactions };
   });
 }

@@ -69,9 +69,18 @@ export const ledgerTransactions = pgTable(
     // ADR-005: append-only correction — a REVERSAL posting links to the original it offsets.
     // At most one reversal per original (partial unique index in migrate.ts).
     reversesId: uuid('reverses_id').references((): AnyPgColumn => ledgerTransactions.id),
+    // ADR-006 bi-temporality: `effective_at` = when the movement economically took place
+    // (value date); `recorded_at` = when the system learned about it. Two independent time
+    // axes enable as-of / as-was queries, correct cut-off reconciliation, and backdated
+    // corrections that never rewrite history.
+    effectiveAt: timestamp('effective_at', { withTimezone: true }).defaultNow().notNull(),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).defaultNow().notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  (table) => [index('ledger_tx_created_at_idx').on(table.createdAt)]
+  (table) => [
+    index('ledger_tx_created_at_idx').on(table.createdAt),
+    index('ledger_tx_effective_at_idx').on(table.effectiveAt),
+  ]
 );
 
 export const ledgerEntries = pgTable(
@@ -468,3 +477,26 @@ export const revokedJtis = pgTable('revoked_jtis', {
   userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),
   revokedAt: timestamp('revoked_at', { withTimezone: true }).defaultNow().notNull(),
 });
+
+// ============================================================================
+// 15. Reconciliation Breaks (ADR-006 — fold-vs-materialized balance audit)
+// ============================================================================
+export const reconciliationBreaks = pgTable(
+  'reconciliation_breaks',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    // NULL account_id for institution-wide checks (e.g. GLOBAL_ZERO_SUM per currency)
+    accountId: uuid('account_id').references(() => accounts.id, { onDelete: 'cascade' }),
+    currency: varchar('currency', { length: 3 }),
+    checkType: varchar('check_type', { length: 32 }).notNull(), // 'MATERIALIZED_DRIFT' | 'GLOBAL_ZERO_SUM'
+    expectedBalanceCents: bigint('expected_balance_cents', { mode: 'number' }).notNull(),
+    foldedBalanceCents: bigint('folded_balance_cents', { mode: 'number' }).notNull(),
+    deltaCents: bigint('delta_cents', { mode: 'number' }).notNull(),
+    status: varchar('status', { length: 16 }).notNull().default('OPEN'), // 'OPEN' | 'RESOLVED'
+    details: jsonb('details').$type<Record<string, unknown>>().default({}).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+    resolutionNote: text('resolution_note'),
+  },
+  (table) => [index('reconciliation_breaks_status_idx').on(table.status)]
+);

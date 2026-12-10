@@ -29,6 +29,12 @@ export interface PostLedgerInput {
   metadata?: Record<string, unknown>;
   /** ADR-005: set when this transaction reverses a previous one (append-only correction). */
   reversesId?: string;
+  /**
+   * ADR-006 bi-temporality: when the movement economically took place (value date).
+   * Defaults to now(). Backdated effective dates let late-arriving corrections land
+   * in the cut-off where they belong without rewriting history.
+   */
+  effectiveAt?: Date;
   postings: LedgerPostingInput[];
   /**
    * Optional flag when settling a previously locked LIMIT BUY order where funds were already reserved
@@ -199,6 +205,8 @@ export async function postLedgerTransaction(
       category: input.category,
       description: input.description,
       reversesId: input.reversesId ?? null,
+      effectiveAt: input.effectiveAt ?? new Date(),
+      recordedAt: new Date(),
       metadata: {
         ...(input.metadata ?? {}),
         lockOrderApplied: sortedAccountIds,
