@@ -1,7 +1,10 @@
-import { scrypt, randomBytes, timingSafeEqual, createHmac } from 'node:crypto';
+import { scrypt, randomBytes, timingSafeEqual, createHmac, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { eq } from 'drizzle-orm';
 import { env } from '../config/env.js';
+import { db } from '../db/index.js';
+import { revokedJtis } from '../db/schema.js';
 import { AppError } from './errors.js';
 
 const scryptAsync = promisify(scrypt);
@@ -29,6 +32,7 @@ export interface JwtPayload {
   sub: string; // userId
   email: string;
   name: string;
+  jti: string; // unique token id — enables genuine revocation on logout (ADR-005)
   iat: number;
   exp: number;
 }
@@ -43,6 +47,7 @@ export function signJwt(user: { id: string; email: string; name: string }, ttlSe
     sub: user.id,
     email: user.email,
     name: user.name,
+    jti: randomUUID(),
     iat: now,
     exp: now + ttlSeconds,
   };
@@ -105,6 +110,21 @@ export async function requireAuth(request: FastifyRequest, _reply: FastifyReply)
   }
 
   const payload = verifyJwt(token);
+
+  // ADR-005 (Phase 1): logout must genuinely invalidate the presented token.
+  // Legacy tokens without a `jti` claim predate the revocation list and skip the check.
+  if (payload.jti) {
+    const [revoked] = await db
+      .select({ jti: revokedJtis.jti })
+      .from(revokedJtis)
+      .where(eq(revokedJtis.jti, payload.jti))
+      .limit(1);
+
+    if (revoked) {
+      throw new AppError('UNAUTHORIZED', 'This session has been revoked. Please log in again.', 401);
+    }
+  }
+
   request.authUser = {
     id: payload.sub,
     email: payload.email,

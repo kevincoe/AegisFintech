@@ -10,14 +10,20 @@ import { savingsRoutes } from './modules/savings/routes.js';
 import { fxRoutes } from './modules/fx/routes.js';
 import { tradingRoutes } from './modules/trading/routes.js';
 import { crmRoutes } from './modules/crm/routes.js';
+import { ledgerRoutes } from './modules/ledger/routes.js';
 
 export async function buildApp(options?: { logger?: boolean }): Promise<FastifyInstance> {
   const app = Fastify({
     logger: options?.logger ?? env.NODE_ENV === 'development',
   });
 
+  // ADR-005 (Phase 1 hardening): strict CORS allowlist. Reflecting ANY origin (`origin: true`)
+  // on credentialed requests is a cross-site attack vector — the allowlist comes from the
+  // validated CORS_ORIGIN env var (comma-separated list of trusted origins).
   await app.register(cors, {
-    origin: true,
+    origin: env.CORS_ORIGIN.split(',')
+      .map((origin) => origin.trim())
+      .filter(Boolean),
     credentials: true,
   });
 
@@ -41,6 +47,7 @@ export async function buildApp(options?: { logger?: boolean }): Promise<FastifyI
   await app.register(fxRoutes);
   await app.register(tradingRoutes);
   await app.register(crmRoutes);
+  await app.register(ledgerRoutes);
 
   return app;
 }

@@ -19,13 +19,16 @@ export type LedgerCategory =
   | 'SAVINGS_YIELD'
   | 'FX_EXCHANGE'
   | 'STOCK_BUY'
-  | 'STOCK_SELL';
+  | 'STOCK_SELL'
+  | 'REVERSAL';
 
 export interface PostLedgerInput {
   idempotencyKey?: string;
   category: LedgerCategory;
   description: string;
   metadata?: Record<string, unknown>;
+  /** ADR-005: set when this transaction reverses a previous one (append-only correction). */
+  reversesId?: string;
   postings: LedgerPostingInput[];
   /**
    * Optional flag when settling a previously locked LIMIT BUY order where funds were already reserved
@@ -195,6 +198,7 @@ export async function postLedgerTransaction(
       idempotencyKey: input.idempotencyKey,
       category: input.category,
       description: input.description,
+      reversesId: input.reversesId ?? null,
       metadata: {
         ...(input.metadata ?? {}),
         lockOrderApplied: sortedAccountIds,

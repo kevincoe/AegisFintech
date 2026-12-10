@@ -6,11 +6,12 @@ import {
   accounts,
   financialAccountRoles,
   kycProfiles,
+  revokedJtis,
   suitabilityProfiles,
   users,
 } from '../../db/schema.js';
 import { AppError } from '../../core/errors.js';
-import { hashPassword, requireAuth, signJwt, verifyPassword } from '../../core/auth.js';
+import { hashPassword, requireAuth, signJwt, verifyJwt, verifyPassword } from '../../core/auth.js';
 import { postLedgerTransaction } from '../../domain/ledger/post-ledger-transaction.js';
 import { getOrCreateSystemAccount } from '../../domain/ledger/system-accounts.js';
 
@@ -260,7 +261,32 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
-  app.post('/api/auth/logout', async (_request, reply) => {
+  app.post('/api/auth/logout', async (request, reply) => {
+    // ADR-005 (Phase 1): genuine revocation — blacklist the presented token's `jti`
+    // so a copied/stolen token cannot be replayed until its natural expiry.
+    const authHeader = request.headers.authorization;
+    let token: string | undefined;
+
+    if (authHeader?.startsWith('Bearer ')) {
+      token = authHeader.slice(7).trim();
+    } else if (request.cookies?.aegis_token) {
+      token = request.cookies.aegis_token;
+    }
+
+    if (token) {
+      try {
+        const payload = verifyJwt(token);
+        if (payload.jti) {
+          await db
+            .insert(revokedJtis)
+            .values({ jti: payload.jti, userId: payload.sub })
+            .onConflictDoNothing();
+        }
+      } catch {
+        // Expired or malformed token — nothing to revoke; the cookie is still cleared.
+      }
+    }
+
     reply.clearCookie('aegis_token', { path: '/' });
     return { ok: true };
   });

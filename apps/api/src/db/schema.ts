@@ -11,6 +11,7 @@ import {
   uniqueIndex,
   index,
 } from 'drizzle-orm/pg-core';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 
 // ============================================================================
 // 1. Users
@@ -62,9 +63,12 @@ export const ledgerTransactions = pgTable(
     id: uuid('id').defaultRandom().primaryKey(),
     idempotencyKey: varchar('idempotency_key', { length: 128 }),
     category: varchar('category', { length: 32 }).notNull(),
-    // 'WELCOME_BONUS' | 'TRANSFER' | 'BILL_PAYMENT' | 'SAVINGS_DEPOSIT' | 'SAVINGS_REDEEM' | 'SAVINGS_YIELD' | 'FX_EXCHANGE' | 'STOCK_BUY' | 'STOCK_SELL'
+    // 'WELCOME_BONUS' | 'TRANSFER' | 'BILL_PAYMENT' | 'SAVINGS_DEPOSIT' | 'SAVINGS_REDEEM' | 'SAVINGS_YIELD' | 'FX_EXCHANGE' | 'STOCK_BUY' | 'STOCK_SELL' | 'REVERSAL'
     description: varchar('description', { length: 240 }).notNull(),
     metadata: jsonb('metadata').$type<Record<string, unknown>>().default({}).notNull(),
+    // ADR-005: append-only correction — a REVERSAL posting links to the original it offsets.
+    // At most one reversal per original (partial unique index in migrate.ts).
+    reversesId: uuid('reverses_id').references((): AnyPgColumn => ledgerTransactions.id),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [index('ledger_tx_created_at_idx').on(table.createdAt)]
@@ -455,3 +459,12 @@ export const complianceAuditLogs = pgTable(
     index('compliance_audit_user_idx').on(table.userId),
   ]
 );
+
+// ============================================================================
+// 14. JWT Revocation List (ADR-005 — logout genuinely invalidates the token)
+// ============================================================================
+export const revokedJtis = pgTable('revoked_jtis', {
+  jti: varchar('jti', { length: 64 }).primaryKey(),
+  userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }).defaultNow().notNull(),
+});

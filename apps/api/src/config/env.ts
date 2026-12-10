@@ -45,6 +45,9 @@ const EnvSchema = z.object({
     .default('aegis-fintech-study-case-super-secret-jwt-key-2026'),
   CORS_ORIGIN: z.string().default('http://localhost:5173'),
   MARKET_TICK_INTERVAL_MS: z.coerce.number().int().min(500).default(2500),
+  // ADR-005: Idempotency keys are a finite-window contract (Stripe uses 24h, settlement APIs 48h).
+  // Records older than this window are purged so keys stop acting as permanent deduplication.
+  IDEMPOTENCY_TTL_HOURS: z.coerce.number().int().min(1).default(24),
 });
 
 const parsed = EnvSchema.safeParse(process.env);

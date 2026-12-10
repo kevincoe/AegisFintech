@@ -5,7 +5,15 @@ import { db, queryClient } from './index.js';
  * Ensures all database tables, constraints, and indexes exist idempotently.
  */
 export async function ensureSchema(): Promise<void> {
-  await db.execute(sql`
+  // Serialize concurrent schema evolution (rolling deploys with multiple API
+  // instances booting, or parallel test workers running seedDatabase()): every
+  // statement below is idempotent, but catalog races (concurrent ADD CONSTRAINT /
+  // CREATE TRIGGER) are not. A transaction-scoped advisory lock makes the whole
+  // migration a single-writer critical section.
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('aegis_ensure_schema_v1'))`);
+
+    await tx.execute(sql`
     CREATE TABLE IF NOT EXISTS users (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       name VARCHAR(120) NOT NULL,
@@ -327,6 +335,140 @@ export async function ensureSchema(): Promise<void> {
     LEFT JOIN member_equities me ON me.household_id = h.id AND me.user_id = hm.user_id
     GROUP BY h.id, h.name;
   `);
+
+  // ==========================================================================
+  // ADR-005 — Storage-Layer Ledger Invariants (Phase 1 SOTA Hardening)
+  //
+  // Reference models for modern core banking (Formance 4-layer model, bitemporal
+  // ledger patterns) require the invariants to be enforced by the STORAGE layer,
+  // not only by application code — because a migration script, an admin tool or
+  // a bug in a second service will eventually write outside the app boundary:
+  //
+  //   1. sum-to-zero per currency per transaction (DEFERRED constraint trigger
+  //      verified at COMMIT — entries stream in one row at a time)
+  //   2. append-only postings (BEFORE UPDATE/DELETE/TRUNCATE rejection triggers);
+  //      corrections are REVERSAL postings, never edits
+  //   3. cross-currency postings structurally impossible (composite FK on
+  //      (account_id, currency) -> accounts(id, currency))
+  //   4. at most one reversal per original transaction (partial unique index)
+  //
+  // Production hardening beyond this scope (documented, deliberately not applied
+  // in the study case): revoke UPDATE/DELETE on the ledger tables from the
+  // application role and grant INSERT/SELECT only, so a compromised service
+  // cannot disable the triggers themselves.
+  // ==========================================================================
+    await tx.execute(sql`
+    -- (4) Reversal support: a REVERSAL transaction links to the original it offsets
+    ALTER TABLE ledger_transactions ADD COLUMN IF NOT EXISTS reverses_id UUID REFERENCES ledger_transactions(id);
+    CREATE UNIQUE INDEX IF NOT EXISTS ledger_tx_one_reversal_idx
+      ON ledger_transactions (reverses_id) WHERE reverses_id IS NOT NULL;
+
+    -- (3) Composite currency FK: an entry's currency must equal its account's currency
+    CREATE UNIQUE INDEX IF NOT EXISTS accounts_id_currency_uq ON accounts (id, currency);
+    DO $do$
+    BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ledger_entries_account_currency_fkm') THEN
+        ALTER TABLE ledger_entries
+          ADD CONSTRAINT ledger_entries_account_currency_fkm
+          FOREIGN KEY (account_id, currency) REFERENCES accounts (id, currency);
+      END IF;
+    END
+    $do$;
+
+    -- (1) Deferred sum-to-zero invariant, verified per currency at COMMIT time
+    CREATE OR REPLACE FUNCTION aegis_assert_tx_balanced() RETURNS trigger
+      LANGUAGE plpgsql AS $fn$
+    DECLARE
+      bad_currency VARCHAR(3);
+    BEGIN
+      SELECT currency INTO bad_currency
+      FROM ledger_entries
+      WHERE transaction_id = NEW.transaction_id
+      GROUP BY currency
+      HAVING SUM(CASE WHEN direction = 'DEBIT' THEN amount_cents ELSE -amount_cents END) <> 0
+      LIMIT 1;
+
+      IF FOUND THEN
+        RAISE EXCEPTION 'Ledger transaction % is unbalanced in %: SUM(DEBIT) must equal SUM(CREDIT) (ADR-005 storage-layer invariant)',
+          NEW.transaction_id, bad_currency
+          USING ERRCODE = '23514';
+      END IF;
+      RETURN NULL;
+    END
+    $fn$;
+
+    DROP TRIGGER IF EXISTS ledger_entries_balanced ON ledger_entries;
+    CREATE CONSTRAINT TRIGGER ledger_entries_balanced
+      AFTER INSERT ON ledger_entries
+      DEFERRABLE INITIALLY DEFERRED
+      FOR EACH ROW
+      EXECUTE FUNCTION aegis_assert_tx_balanced();
+
+    -- (1b) A committed transaction header must own at least one entry
+    CREATE OR REPLACE FUNCTION aegis_assert_tx_has_entries() RETURNS trigger
+      LANGUAGE plpgsql AS $fn$
+    DECLARE
+      entry_count INTEGER;
+    BEGIN
+      SELECT count(*) INTO entry_count FROM ledger_entries WHERE transaction_id = NEW.id;
+      IF entry_count < 1 THEN
+        RAISE EXCEPTION 'Ledger transaction % committed with zero entries (ADR-005 storage-layer invariant)', NEW.id
+          USING ERRCODE = '23514';
+      END IF;
+      RETURN NULL;
+    END
+    $fn$;
+
+    DROP TRIGGER IF EXISTS ledger_tx_has_entries ON ledger_transactions;
+    CREATE CONSTRAINT TRIGGER ledger_tx_has_entries
+      AFTER INSERT ON ledger_transactions
+      DEFERRABLE INITIALLY DEFERRED
+      FOR EACH ROW
+      EXECUTE FUNCTION aegis_assert_tx_has_entries();
+
+    -- (2) Append-only postings: history is never edited. Correct mistakes by
+    --     posting a REVERSAL transaction (see domain/ledger/reverse-ledger-transaction.ts).
+    CREATE OR REPLACE FUNCTION aegis_reject_ledger_mutation() RETURNS trigger
+      LANGUAGE plpgsql AS $fn$
+    BEGIN
+      RAISE EXCEPTION 'Aegis ledger is append-only: % on % is forbidden — correct mistakes by posting a REVERSAL transaction (ADR-005)',
+        TG_OP, TG_TABLE_NAME
+        USING ERRCODE = '23514';
+    END
+    $fn$;
+
+    DROP TRIGGER IF EXISTS ledger_tx_no_update ON ledger_transactions;
+    CREATE TRIGGER ledger_tx_no_update BEFORE UPDATE ON ledger_transactions
+      FOR EACH ROW EXECUTE FUNCTION aegis_reject_ledger_mutation();
+
+    DROP TRIGGER IF EXISTS ledger_tx_no_delete ON ledger_transactions;
+    CREATE TRIGGER ledger_tx_no_delete BEFORE DELETE ON ledger_transactions
+      FOR EACH ROW EXECUTE FUNCTION aegis_reject_ledger_mutation();
+
+    DROP TRIGGER IF EXISTS ledger_tx_no_truncate ON ledger_transactions;
+    CREATE TRIGGER ledger_tx_no_truncate BEFORE TRUNCATE ON ledger_transactions
+      FOR EACH STATEMENT EXECUTE FUNCTION aegis_reject_ledger_mutation();
+
+    DROP TRIGGER IF EXISTS ledger_entries_no_update ON ledger_entries;
+    CREATE TRIGGER ledger_entries_no_update BEFORE UPDATE ON ledger_entries
+      FOR EACH ROW EXECUTE FUNCTION aegis_reject_ledger_mutation();
+
+    DROP TRIGGER IF EXISTS ledger_entries_no_delete ON ledger_entries;
+CREATE TRIGGER ledger_entries_no_delete BEFORE DELETE ON ledger_entries
+      FOR EACH ROW EXECUTE FUNCTION aegis_reject_ledger_mutation();
+
+    DROP TRIGGER IF EXISTS ledger_entries_no_truncate ON ledger_entries;
+    CREATE TRIGGER ledger_entries_no_truncate BEFORE TRUNCATE ON ledger_entries
+      FOR EACH STATEMENT EXECUTE FUNCTION aegis_reject_ledger_mutation();
+
+    -- JWT revocation list (ADR-005: logout genuinely invalidates the presented token)
+    CREATE TABLE IF NOT EXISTS revoked_jtis (
+      jti VARCHAR(64) PRIMARY KEY,
+      user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+      revoked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+  });
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
