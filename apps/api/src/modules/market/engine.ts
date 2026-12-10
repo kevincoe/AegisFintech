@@ -9,6 +9,7 @@ import {
 } from '../../domain/money/financial-math.js';
 import { postLedgerTransaction } from '../../domain/ledger/post-ledger-transaction.js';
 import { getOrCreateSystemAccount } from '../../domain/ledger/system-accounts.js';
+import { transitionOrder } from '../trading/order-state-machine.js';
 import { getAllFxPairs, nudgeFxRates } from '../fx/rates.js';
 
 export const DEFAULT_MARKET_ASSETS = [
@@ -139,6 +140,8 @@ export async function matchOpenLimitOrdersForSymbol(
     const grossCents = order.quantity * executionPriceCents;
     const feeCents = calculateBrokerageFee(grossCents);
     const clearingAccount = await getOrCreateSystemAccount(tx, 'SYS-MARKET-CLEARING', currency);
+    // ADR-007: explicit fee-revenue attribution (instead of accumulating inside clearing)
+    const feesAccount = await getOrCreateSystemAccount(tx, 'SYS-FEES-REVENUE', currency);
 
     const [userChecking] = await tx
       .select()
@@ -186,7 +189,13 @@ export async function matchOpenLimitOrdersForSymbol(
           {
             accountId: clearingAccount.id,
             direction: 'CREDIT',
-            amountCents: actualRequiredCents,
+            amountCents: grossCents,
+            currency,
+          },
+          {
+            accountId: feesAccount.id,
+            direction: 'CREDIT',
+            amountCents: feeCents,
             currency,
           },
         ],
@@ -226,22 +235,27 @@ export async function matchOpenLimitOrdersForSymbol(
         });
       }
 
-      await tx
-        .update(tradeOrders)
-        .set({
-          status: 'FILLED',
+      // ADR-007: guarded state-machine transition with append-only history
+      await transitionOrder(tx, {
+        orderId: order.id,
+        fromStatuses: ['OPEN'],
+        toStatus: 'FILLED',
+        patch: {
           executedPriceCents: executionPriceCents,
           totalGrossCents: grossCents,
           feeCents,
           ledgerTransactionId: receipt.transactionId,
           executedAt: new Date(),
-        })
-        .where(eq(tradeOrders.id, order.id));
+        },
+        eventSource: 'SYSTEM_TICKER',
+        reason: `Limit order filled at market price ${(executionPriceCents / 100).toFixed(2)} ${currency}`,
+      });
 
       filledCount++;
     } else {
       // SELL Limit Order Fill
-      const netProceedsCents = Math.max(1, grossCents - feeCents);
+      // ADR-007: clearing pays the full gross; user receives net proceeds; fee attributed to revenue
+      const netProceedsCents = grossCents - feeCents;
 
       const [existingPos] = await tx
         .select()
@@ -286,7 +300,7 @@ export async function matchOpenLimitOrdersForSymbol(
           {
             accountId: clearingAccount.id,
             direction: 'DEBIT',
-            amountCents: netProceedsCents,
+            amountCents: grossCents,
             currency,
           },
           {
@@ -295,20 +309,30 @@ export async function matchOpenLimitOrdersForSymbol(
             amountCents: netProceedsCents,
             currency,
           },
+          {
+            accountId: feesAccount.id,
+            direction: 'CREDIT',
+            amountCents: feeCents,
+            currency,
+          },
         ],
       });
 
-      await tx
-        .update(tradeOrders)
-        .set({
-          status: 'FILLED',
+      // ADR-007: guarded state-machine transition with append-only history
+      await transitionOrder(tx, {
+        orderId: order.id,
+        fromStatuses: ['OPEN'],
+        toStatus: 'FILLED',
+        patch: {
           executedPriceCents: executionPriceCents,
           totalGrossCents: grossCents,
           feeCents,
           ledgerTransactionId: receipt.transactionId,
           executedAt: new Date(),
-        })
-        .where(eq(tradeOrders.id, order.id));
+        },
+        eventSource: 'SYSTEM_TICKER',
+        reason: `Limit order filled at market price ${(executionPriceCents / 100).toFixed(2)} ${currency}`,
+      });
 
       filledCount++;
     }

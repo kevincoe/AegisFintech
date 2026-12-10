@@ -1,6 +1,28 @@
 import type { CurrencyCode } from '@aegis/shared';
 import { AppError } from '../../core/errors.js';
 
+/**
+ * ADR-007 — ROUNDING & PRECISION POLICY (single source of truth):
+ *
+ * 1. All monetary values are integer minor units (cents). Percentages and spreads
+ *    are integer basis points (10_000 bps = 100%). Floating point NEVER touches a
+ *    stored or transmitted amount.
+ * 2. Integer division rounds HALF-UP exactly once, at the point where a ratio is
+ *    converted to cents: `(gross * bps + 5000n) / 10000n`. There is exactly one
+ *    rounding point per derived value — no chained rounding.
+ * 3. Compound yield (`calculateCompoundYield`) is the ONE deliberate exception:
+ *    `Math.pow` on the growth factor, rounded once with `Math.round` into integer
+ *    cents. Documented trade-off: exact integer exponentiation is not feasible for
+ *    arbitrary business-day counts; the single final rounding keeps drift at most
+ *    1 cent per accrual and the result is posted through the ledger like any other
+ *    movement (so it is auditable and reversible).
+ * 4. Weighted-average price uses BigInt floor division (conservative: the broker
+ *    never books a fraction of a cent of cost basis it cannot settle).
+ * 5. `bigint(mode: 'number')` in the schema is safe up to 2^53-1 cents (~R$ 90
+ *    trillion per account) — documented ceiling for this study case; a production
+ *    ledger handling institutional balances would switch to `mode: 'bigint'` end
+ *    to end (see ADR-002).
+ */
 export type LedgerDirection = 'DEBIT' | 'CREDIT';
 
 export interface LedgerPostingInput {

@@ -501,6 +501,48 @@ CREATE TRIGGER ledger_entries_no_delete BEFORE DELETE ON ledger_entries
     );
     CREATE INDEX IF NOT EXISTS reconciliation_breaks_status_idx ON reconciliation_breaks (status);
   `);
+
+  // ADR-007: compliance hold expiry + guarded order state machine history
+  await tx.execute(sql`
+    ALTER TABLE trade_orders ADD COLUMN IF NOT EXISTS hold_expires_at TIMESTAMPTZ;
+    CREATE INDEX IF NOT EXISTS trade_orders_pending_hold_expiry_idx
+      ON trade_orders (hold_expires_at)
+      WHERE status = 'PENDING_COMPLIANCE_APPROVAL';
+
+    CREATE TABLE IF NOT EXISTS order_status_history (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      order_id UUID NOT NULL REFERENCES trade_orders(id) ON DELETE CASCADE,
+      from_status VARCHAR(32),
+      to_status VARCHAR(32) NOT NULL,
+      event_source VARCHAR(24) NOT NULL,
+      triggered_by_user_id UUID REFERENCES users(id),
+      reason TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS order_status_history_order_idx ON order_status_history (order_id, created_at);
+
+    -- Append-only transition history (same immutability philosophy as the ledger, ADR-005)
+    CREATE OR REPLACE FUNCTION aegis_reject_order_history_mutation() RETURNS trigger
+      LANGUAGE plpgsql AS $fn$
+    BEGIN
+      RAISE EXCEPTION 'Aegis order status history is append-only: % on % is forbidden (ADR-007)',
+        TG_OP, TG_TABLE_NAME
+        USING ERRCODE = '23514';
+    END
+    $fn$;
+
+    DROP TRIGGER IF EXISTS order_history_no_update ON order_status_history;
+    CREATE TRIGGER order_history_no_update BEFORE UPDATE ON order_status_history
+      FOR EACH ROW EXECUTE FUNCTION aegis_reject_order_history_mutation();
+
+    DROP TRIGGER IF EXISTS order_history_no_delete ON order_status_history;
+    CREATE TRIGGER order_history_no_delete BEFORE DELETE ON order_status_history
+      FOR EACH ROW EXECUTE FUNCTION aegis_reject_order_history_mutation();
+
+    DROP TRIGGER IF EXISTS order_history_no_truncate ON order_status_history;
+    CREATE TRIGGER order_history_no_truncate BEFORE TRUNCATE ON order_status_history
+      FOR EACH STATEMENT EXECUTE FUNCTION aegis_reject_order_history_mutation();
+  `);
   });
 }
 

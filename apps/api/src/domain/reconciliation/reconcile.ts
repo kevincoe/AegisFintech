@@ -1,5 +1,5 @@
 import { and, eq, sql } from 'drizzle-orm';
-import type { DbClient, DbTransaction } from '../../db/index.js';
+import type { DbTransaction } from '../../db/index.js';
 import { db } from '../../db/index.js';
 import { accounts, reconciliationBreaks } from '../../db/schema.js';
 
@@ -22,6 +22,11 @@ import { accounts, reconciliationBreaks } from '../../db/schema.js';
  *
  * Breaks are records, not exceptions: each one carries expected/folded/delta,
  * an owner-auditable status lifecycle (OPEN → RESOLVED), and a resolution note.
+ *
+ * SNAPSHOT CONSISTENCY: the fold and the materialized balances must be read
+ * from ONE consistent MVCC snapshot. Two autocommit reads interleaved with
+ * concurrent committed trades would open phantom drift breaks, so the whole
+ * run executes inside a REPEATABLE READ transaction.
  */
 export type ReconciliationCheckType = 'MATERIALIZED_DRIFT' | 'GLOBAL_ZERO_SUM';
 
@@ -43,12 +48,18 @@ interface GlobalRow {
   net_cents: number | string;
 }
 
-export async function runReconciliation(
-  dbOrTx: DbClient | DbTransaction = db
-): Promise<ReconciliationRunSummary> {
-  const allAccounts = await dbOrTx.select().from(accounts);
+export async function runReconciliation(): Promise<ReconciliationRunSummary> {
+  return db.transaction(async (tx) => {
+    // Pin a single snapshot for every read AND write of this run (REPEATABLE READ)
+    await tx.execute(sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`);
+    return reconcileInSnapshot(tx);
+  });
+}
 
-  const foldRows = (await dbOrTx.execute(sql`
+async function reconcileInSnapshot(tx: DbTransaction): Promise<ReconciliationRunSummary> {
+  const allAccounts = await tx.select().from(accounts);
+
+  const foldRows = (await tx.execute(sql`
     SELECT
       account_id,
       COALESCE(
@@ -73,7 +84,7 @@ export async function runReconciliation(
     const folded = foldedByAccount.get(account.id) ?? 0;
     const materialized = account.balanceCents;
 
-    const [existingBreak] = await dbOrTx
+    const [existingBreak] = await tx
       .select()
       .from(reconciliationBreaks)
       .where(
@@ -87,7 +98,7 @@ export async function runReconciliation(
 
     if (folded !== materialized) {
       if (existingBreak) {
-        await dbOrTx
+        await tx
           .update(reconciliationBreaks)
           .set({
             foldedBalanceCents: folded,
@@ -101,7 +112,7 @@ export async function runReconciliation(
           .where(eq(reconciliationBreaks.id, existingBreak.id));
         breaksRefreshed++;
       } else {
-        await dbOrTx.insert(reconciliationBreaks).values({
+        await tx.insert(reconciliationBreaks).values({
           accountId: account.id,
           currency: account.currency,
           checkType: 'MATERIALIZED_DRIFT',
@@ -118,7 +129,7 @@ export async function runReconciliation(
         breaksOpened++;
       }
     } else if (existingBreak) {
-      await dbOrTx
+      await tx
         .update(reconciliationBreaks)
         .set({
           status: 'RESOLVED',
@@ -134,7 +145,7 @@ export async function runReconciliation(
   }
 
   // ---- Check 2: global closed-loop zero-sum per currency ----
-  const globalRows = (await dbOrTx.execute(sql`
+  const globalRows = (await tx.execute(sql`
     SELECT
       currency,
       SUM(CASE WHEN direction = 'DEBIT' THEN amount_cents ELSE -amount_cents END)::bigint AS net_cents
@@ -146,7 +157,7 @@ export async function runReconciliation(
   for (const row of globalRows) {
     const net = Number(row.net_cents);
 
-    const [existingBreak] = await dbOrTx
+    const [existingBreak] = await tx
       .select()
       .from(reconciliationBreaks)
       .where(
@@ -159,13 +170,13 @@ export async function runReconciliation(
       .limit(1);
 
     if (existingBreak) {
-      await dbOrTx
+      await tx
         .update(reconciliationBreaks)
         .set({ deltaCents: net, foldedBalanceCents: 0 })
         .where(eq(reconciliationBreaks.id, existingBreak.id));
       breaksRefreshed++;
     } else {
-      await dbOrTx.insert(reconciliationBreaks).values({
+      await tx.insert(reconciliationBreaks).values({
         accountId: null,
         currency: row.currency,
         checkType: 'GLOBAL_ZERO_SUM',
@@ -182,7 +193,7 @@ export async function runReconciliation(
     }
   }
 
-  const [countRow] = (await dbOrTx.execute(sql`
+  const [countRow] = (await tx.execute(sql`
     SELECT count(*)::int AS open_breaks_total FROM reconciliation_breaks WHERE status = 'OPEN'
   `)) as unknown as Array<{ open_breaks_total: number }>;
 

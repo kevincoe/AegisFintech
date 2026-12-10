@@ -51,6 +51,10 @@ const EnvSchema = z.object({
   // ADR-006: how often the reconciliation worker folds the immutable ledger and
   // compares it against materialized balances (drift detection).
   RECONCILIATION_INTERVAL_MS: z.coerce.number().int().min(1000).default(60_000),
+  // ADR-007: compliance holds (PENDING_COMPLIANCE_APPROVAL) are finite — orders
+  // awaiting supervisory sign-off beyond this window are auto-cancelled and their
+  // escrow released by the hold-expiry sweeper.
+  COMPLIANCE_HOLD_TTL_HOURS: z.coerce.number().int().min(1).default(24),
 });
 
 const parsed = EnvSchema.safeParse(process.env);

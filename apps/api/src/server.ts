@@ -3,6 +3,7 @@ import { buildApp } from './app.js';
 import { seedDatabase } from './db/seed.js';
 import { startMarketTicker } from './modules/market/engine.js';
 import { runReconciliation } from './domain/reconciliation/reconcile.js';
+import { sweepExpiredComplianceHolds } from './modules/trading/hold-expiry.js';
 import { purgeExpiredIdempotencyRecords, purgeExpiredRevocations } from './core/retention.js';
 
 /**
@@ -40,11 +41,28 @@ function runReconciliationSafely(): void {
     .catch((err) => console.error('❌ Reconciliation run failed:', err));
 }
 
+/**
+ * ADR-007: compliance hold expiry sweeper — cancels PENDING_COMPLIANCE_APPROVAL
+ * orders whose `hold_expires_at` lapsed and releases their cash/share escrow.
+ */
+function runHoldSweepSafely(): void {
+  sweepExpiredComplianceHolds()
+    .then((sweep) => {
+      if (sweep.expiredCount > 0) {
+        console.log(`⏳ Hold sweeper expired ${sweep.expiredCount} compliance hold(s).`);
+      }
+    })
+    .catch((err) => console.error('❌ Compliance hold sweep failed:', err));
+}
+
 async function bootstrap() {
   await seedDatabase();
   const app = await buildApp({ logger: true });
 
   startMarketTicker(env.MARKET_TICK_INTERVAL_MS);
+
+  runHoldSweepSafely();
+  setInterval(runHoldSweepSafely, 30_000);
 
   runReconciliationSafely();
   setInterval(runReconciliationSafely, env.RECONCILIATION_INTERVAL_MS);

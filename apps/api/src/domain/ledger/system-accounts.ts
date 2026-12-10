@@ -7,13 +7,15 @@ export type SystemAccountRole =
   | 'SYS-TREASURY'
   | 'SYS-FX-POOL'
   | 'SYS-MARKET-CLEARING'
-  | 'SYS-BILL-SETTLEMENT';
+  | 'SYS-BILL-SETTLEMENT'
+  | 'SYS-FEES-REVENUE';
 
 const SYSTEM_LABELS: Record<SystemAccountRole, string> = {
   'SYS-TREASURY': 'Aegis Central Treasury & Yield Reserve',
   'SYS-FX-POOL': 'Aegis FX Multi-Currency Liquidity Pool',
   'SYS-MARKET-CLEARING': 'Aegis Stock Exchange Clearing House',
   'SYS-BILL-SETTLEMENT': 'Aegis Bill & Merchant Settlement Clearing',
+  'SYS-FEES-REVENUE': 'Aegis Brokerage Fee Revenue',
 };
 
 /**

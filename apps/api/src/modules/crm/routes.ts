@@ -43,6 +43,7 @@ import {
   calculateSuitabilityProfileMetrics,
   logComplianceDecision,
 } from '../trading/compliance-engine.js';
+import { transitionOrder } from '../trading/order-state-machine.js';
 
 export async function crmRoutes(app: FastifyInstance): Promise<void> {
   /**
@@ -784,6 +785,12 @@ export async function crmRoutes(app: FastifyInstance): Promise<void> {
                 'SYS-MARKET-CLEARING',
                 currency
               );
+              // ADR-007: explicit fee-revenue attribution (instead of accumulating inside clearing)
+              const feesAccount = await getOrCreateSystemAccount(
+                tx,
+                'SYS-FEES-REVENUE',
+                currency
+              );
 
               let receiptId: string;
 
@@ -818,7 +825,13 @@ export async function crmRoutes(app: FastifyInstance): Promise<void> {
                     {
                       accountId: clearingAccount.id,
                       direction: 'CREDIT',
-                      amountCents: totalDebitCents,
+                      amountCents: executedGrossCents,
+                      currency,
+                    },
+                    {
+                      accountId: feesAccount.id,
+                      direction: 'CREDIT',
+                      amountCents: feeCents,
                       currency,
                     },
                   ],
@@ -898,7 +911,9 @@ export async function crmRoutes(app: FastifyInstance): Promise<void> {
                   })
                   .where(eq(portfolios.id, existingPos.id));
 
-                const netProceedsCents = Math.max(1, executedGrossCents - feeCents);
+                // ADR-007: clearing pays the full gross; user receives net proceeds;
+                // the fee is explicitly attributed to the revenue account (zero-sum holds).
+                const netProceedsCents = executedGrossCents - feeCents;
                 const receipt = await postLedgerTransaction(tx, {
                   category: 'STOCK_SELL',
                   description: `Supervisory Approved Sell (${order.orderType}): ${order.quantity} ${order.symbol} @ ${(executionPriceCents / 100).toFixed(2)} ${currency}`,
@@ -914,7 +929,7 @@ export async function crmRoutes(app: FastifyInstance): Promise<void> {
                     {
                       accountId: clearingAccount.id,
                       direction: 'DEBIT',
-                      amountCents: netProceedsCents,
+                      amountCents: executedGrossCents,
                       currency,
                     },
                     {
@@ -923,23 +938,33 @@ export async function crmRoutes(app: FastifyInstance): Promise<void> {
                       amountCents: netProceedsCents,
                       currency,
                     },
+                    {
+                      accountId: feesAccount.id,
+                      direction: 'CREDIT',
+                      amountCents: feeCents,
+                      currency,
+                    },
                   ],
                 });
                 receiptId = receipt.transactionId;
               }
 
-              const [filledOrder] = await tx
-                .update(tradeOrders)
-                .set({
-                  status: 'FILLED',
+              // ADR-007: guarded state-machine transition with append-only history
+              const { order: filledOrder } = await transitionOrder(tx, {
+                orderId: order.id,
+                fromStatuses: ['PENDING_COMPLIANCE_APPROVAL'],
+                toStatus: 'FILLED',
+                patch: {
                   executedPriceCents: executionPriceCents,
                   totalGrossCents: executedGrossCents,
                   feeCents,
                   ledgerTransactionId: receiptId,
                   executedAt: now,
-                })
-                .where(eq(tradeOrders.id, order.id))
-                .returning();
+                },
+                eventSource: 'COMPLIANCE_OFFICER',
+                triggeredByUserId: officerId,
+                reason: 'Supervisory approval — immediate settlement.',
+              });
 
               await tx
                 .update(complianceOverrides)
@@ -978,11 +1003,15 @@ export async function crmRoutes(app: FastifyInstance): Promise<void> {
               };
             } else {
               // Non-marketable LIMIT order -> Transition to OPEN in the order book (escrow stays locked)
-              const [openOrder] = await tx
-                .update(tradeOrders)
-                .set({ status: 'OPEN' })
-                .where(eq(tradeOrders.id, order.id))
-                .returning();
+              // ADR-007: guarded transition into the order book (escrow stays locked)
+              const { order: openOrder } = await transitionOrder(tx, {
+                orderId: order.id,
+                fromStatuses: ['PENDING_COMPLIANCE_APPROVAL'],
+                toStatus: 'OPEN',
+                eventSource: 'COMPLIANCE_OFFICER',
+                triggeredByUserId: officerId,
+                reason: 'Supervisory approval — limit order entered in the book.',
+              });
 
               await tx
                 .update(complianceOverrides)
@@ -1038,11 +1067,15 @@ export async function crmRoutes(app: FastifyInstance): Promise<void> {
               `);
             }
 
-            const [cancelledOrder] = await tx
-              .update(tradeOrders)
-              .set({ status: 'CANCELLED' })
-              .where(eq(tradeOrders.id, order.id))
-              .returning();
+            // ADR-007: guarded cancellation transition (escrow already released above)
+            const { order: cancelledOrder } = await transitionOrder(tx, {
+              orderId: order.id,
+              fromStatuses: ['PENDING_COMPLIANCE_APPROVAL'],
+              toStatus: 'CANCELLED',
+              eventSource: 'COMPLIANCE_OFFICER',
+              triggeredByUserId: officerId,
+              reason: 'Supervisory rejection — escrow released.',
+            });
 
             await tx
               .update(complianceOverrides)

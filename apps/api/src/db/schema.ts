@@ -211,11 +211,33 @@ export const tradeOrders = pgTable(
     ledgerTransactionId: uuid('ledger_transaction_id').references(() => ledgerTransactions.id),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     executedAt: timestamp('executed_at', { withTimezone: true }),
+    // ADR-007: compliance holds are finite — an order waiting for supervisory
+    // sign-off beyond this instant is auto-cancelled by the hold-expiry sweeper
+    // and its escrow is released. NULL = no hold deadline.
+    holdExpiresAt: timestamp('hold_expires_at', { withTimezone: true }),
   },
   (table) => [
     index('trade_orders_user_idx').on(table.userId, table.createdAt),
     index('trade_orders_open_symbol_idx').on(table.status, table.symbol),
   ]
+);
+
+// ADR-007: append-only transition history for every guarded order state change
+export const orderStatusHistory = pgTable(
+  'order_status_history',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    orderId: uuid('order_id')
+      .notNull()
+      .references(() => tradeOrders.id, { onDelete: 'cascade' }),
+    fromStatus: varchar('from_status', { length: 32 }), // NULL = order creation
+    toStatus: varchar('to_status', { length: 32 }).notNull(),
+    eventSource: varchar('event_source', { length: 24 }).notNull(), // 'CLIENT' | 'SYSTEM_TICKER' | 'COMPLIANCE_OFFICER' | 'HOLD_EXPIRY_SWEEPER' | 'SEED'
+    triggeredByUserId: uuid('triggered_by_user_id').references(() => users.id),
+    reason: text('reason'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('order_status_history_order_idx').on(table.orderId, table.createdAt)]
 );
 
 // ============================================================================
