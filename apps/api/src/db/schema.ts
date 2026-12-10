@@ -75,6 +75,13 @@ export const ledgerTransactions = pgTable(
     // corrections that never rewrite history.
     effectiveAt: timestamp('effective_at', { withTimezone: true }).defaultNow().notNull(),
     recordedAt: timestamp('recorded_at', { withTimezone: true }).defaultNow().notNull(),
+    // ADR-009 tamper-evident hash chain: `seq_no` is the monotonic insertion
+    // sequence assigned under the advisory chain lock; `prev_hash`/`record_hash`
+    // link every posting SHA-256 chain-style. NULL hashes = legacy rows from
+    // before the chain existed (covered by the append-only + zero-sum triggers).
+    seqNo: bigint('seq_no', { mode: 'number' }).notNull().default(0),
+    prevHash: varchar('prev_hash', { length: 64 }),
+    recordHash: varchar('record_hash', { length: 64 }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
@@ -521,4 +528,21 @@ export const reconciliationBreaks = pgTable(
     resolutionNote: text('resolution_note'),
   },
   (table) => [index('reconciliation_breaks_status_idx').on(table.status)]
+);
+
+// ============================================================================
+// 16. Transactional Outbox (ADR-009 — events emitted atomically with postings)
+// ============================================================================
+export const outboxEvents = pgTable(
+  'outbox_events',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    eventType: varchar('event_type', { length: 64 }).notNull(),
+    aggregateType: varchar('aggregate_type', { length: 32 }).notNull(),
+    aggregateId: uuid('aggregate_id'),
+    payload: jsonb('payload').$type<Record<string, unknown>>().default({}).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    publishedAt: timestamp('published_at', { withTimezone: true }),
+  },
+  (table) => [index('outbox_events_created_idx').on(table.createdAt)]
 );

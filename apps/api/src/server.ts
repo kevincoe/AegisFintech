@@ -4,6 +4,7 @@ import { seedDatabase } from './db/seed.js';
 import { startMarketTicker } from './modules/market/engine.js';
 import { runReconciliation } from './domain/reconciliation/reconcile.js';
 import { sweepExpiredComplianceHolds } from './modules/trading/hold-expiry.js';
+import { relayOutboxEvents } from './domain/outbox/relay.js';
 import { purgeExpiredIdempotencyRecords, purgeExpiredRevocations } from './core/retention.js';
 
 /**
@@ -55,6 +56,20 @@ function runHoldSweepSafely(): void {
     .catch((err) => console.error('❌ Compliance hold sweep failed:', err));
 }
 
+/**
+ * ADR-009: transactional outbox relay — publishes atomically-written events
+ * to in-process consumers (at-least-once; consumers dedupe on event id).
+ */
+function runOutboxRelaySafely(): void {
+  relayOutboxEvents()
+    .then((published) => {
+      if (published > 0) {
+        console.log(`📤 Outbox relay published ${published} event(s).`);
+      }
+    })
+    .catch((err) => console.error('❌ Outbox relay failed:', err));
+}
+
 async function bootstrap() {
   await seedDatabase();
   const app = await buildApp({ logger: true });
@@ -63,6 +78,9 @@ async function bootstrap() {
 
   runHoldSweepSafely();
   setInterval(runHoldSweepSafely, 30_000);
+
+  runOutboxRelaySafely();
+  setInterval(runOutboxRelaySafely, env.OUTBOX_RELAY_INTERVAL_MS);
 
   runReconciliationSafely();
   setInterval(runReconciliationSafely, env.RECONCILIATION_INTERVAL_MS);

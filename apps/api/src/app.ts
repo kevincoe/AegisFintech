@@ -1,8 +1,10 @@
 import Fastify, { type FastifyInstance } from 'fastify';
+import { randomUUID } from 'node:crypto';
 import cors from '@fastify/cors';
 import cookie from '@fastify/cookie';
 import { env } from './config/env.js';
 import { globalErrorHandler } from './core/errors.js';
+import { incrementCounter } from './core/metrics.js';
 import { authRoutes } from './modules/auth/routes.js';
 import { accountRoutes } from './modules/accounts/routes.js';
 import { transferRoutes } from './modules/transfers/routes.js';
@@ -16,6 +18,27 @@ import { opsRoutes } from './modules/ops/routes.js';
 export async function buildApp(options?: { logger?: boolean }): Promise<FastifyInstance> {
   const app = Fastify({
     logger: options?.logger ?? env.NODE_ENV === 'development',
+    // ADR-009: correlation ID — adopt the inbound x-request-id or mint one.
+    // pino automatically includes request.id in every request-scoped log line.
+    genReqId: (request) => {
+      const incoming = request.headers['x-request-id'];
+      return typeof incoming === 'string' && incoming.length > 0 && incoming.length <= 128
+        ? incoming
+        : randomUUID();
+    },
+  });
+
+  // ADR-009: correlation header on every response + per-route HTTP counters
+  app.addHook('onRequest', async (request, reply) => {
+    reply.header('x-request-id', request.id);
+  });
+
+  app.addHook('onResponse', async (request, reply) => {
+    incrementCounter('aegis_http_requests_total', {
+      method: request.method,
+      route: request.routeOptions?.url ?? 'unmatched',
+      status: reply.statusCode,
+    });
   });
 
   // ADR-005 (Phase 1 hardening): strict CORS allowlist. Reflecting ANY origin (`origin: true`)

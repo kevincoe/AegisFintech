@@ -55,6 +55,8 @@ const EnvSchema = z.object({
   // awaiting supervisory sign-off beyond this window are auto-cancelled and their
   // escrow released by the hold-expiry sweeper.
   COMPLIANCE_HOLD_TTL_HOURS: z.coerce.number().int().min(1).default(24),
+  // ADR-009: how often the transactional outbox relay publishes pending events.
+  OUTBOX_RELAY_INTERVAL_MS: z.coerce.number().int().min(500).default(5_000),
 });
 
 const parsed = EnvSchema.safeParse(process.env);

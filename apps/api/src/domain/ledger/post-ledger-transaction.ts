@@ -1,8 +1,11 @@
 import { sql } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
 import type { CurrencyCode } from '@aegis/shared';
 import type { DbTransaction } from '../../db/index.js';
-import { ledgerEntries, ledgerTransactions } from '../../db/schema.js';
+import { ledgerEntries, ledgerTransactions, outboxEvents } from '../../db/schema.js';
 import { AppError } from '../../core/errors.js';
+import { incrementCounter } from '../../core/metrics.js';
+import { GENESIS_HASH, computeRecordHash } from './verify-chain.js';
 import {
   assertBalancedPostings,
   sortAccountIdsForLocking,
@@ -61,6 +64,9 @@ export interface LedgerReceipt {
   createdAt: string;
   lockOrderApplied: string[];
   entries: LedgerEntryReceipt[];
+  // ADR-009: tamper-evident chain position of this posting
+  seqNo: number;
+  recordHash: string;
 }
 
 interface LockedAccountRow {
@@ -197,20 +203,58 @@ export async function postLedgerTransaction(
     });
   }
 
-  // Step 5: Persist immutable ledger_transaction
+  // Step 4.5 (ADR-009): tamper-evident hash chain. Serialized by a
+  // transaction-scoped advisory lock so prev/record links form a strict linear
+  // chain ordered by seq_no (insertion order — created_at alone can interleave
+  // under concurrency because it reflects transaction START time). Lock
+  // ordering stays consistent (account row locks first, chain lock last), so
+  // deadlocks are impossible.
+  const txId = randomUUID();
+  const effectiveAtDate = input.effectiveAt ?? new Date();
+  const recordedAtDate = new Date();
+  const metadata = { ...(input.metadata ?? {}), lockOrderApplied: sortedAccountIds };
+
+  // The chain lock MUST be acquired before reading the chain head and assigning
+  // seq_no — concurrent writers would otherwise compute duplicate sequence
+  // numbers against the same head and fork the chain.
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('aegis_ledger_hash_chain'))`);
+
+  const [chainState] = (await tx.execute(sql`
+    SELECT
+      (SELECT COALESCE(MAX(seq_no), 0) FROM ledger_transactions) + 1 AS next_seq,
+      (SELECT record_hash FROM ledger_transactions WHERE record_hash IS NOT NULL ORDER BY seq_no DESC LIMIT 1) AS head_hash
+  `)) as unknown as Array<{ next_seq: number | string; head_hash: string | null }>;
+
+  const seqNo = Number(chainState?.next_seq ?? 1);
+  const prevHash = chainState?.head_hash ?? GENESIS_HASH;
+  const recordHash = computeRecordHash(prevHash, {
+    seqNo,
+    id: txId,
+    category: input.category,
+    description: input.description,
+    reversesId: input.reversesId ?? null,
+    effectiveAt: effectiveAtDate,
+    recordedAt: recordedAtDate,
+    idempotencyKey: input.idempotencyKey ?? null,
+  });
+
+  incrementCounter('aegis_ledger_postings_total', { category: input.category });
+
+  // Step 5: Persist immutable ledger_transaction (header carries the chain link)
   const [txRecord] = await tx
     .insert(ledgerTransactions)
     .values({
+      id: txId,
+      seqNo,
       idempotencyKey: input.idempotencyKey,
       category: input.category,
       description: input.description,
       reversesId: input.reversesId ?? null,
-      effectiveAt: input.effectiveAt ?? new Date(),
-      recordedAt: new Date(),
-      metadata: {
-        ...(input.metadata ?? {}),
-        lockOrderApplied: sortedAccountIds,
-      },
+      effectiveAt: effectiveAtDate,
+      recordedAt: recordedAtDate,
+      prevHash,
+      recordHash,
+      metadata,
     })
     .returning();
 
@@ -244,12 +288,32 @@ export async function postLedgerTransaction(
     `);
   }
 
+  // Step 8 (ADR-009): transactional outbox — the event is written atomically
+  // WITH the posting in the same ACID transaction (no dual-write hazard). The
+  // relay publishes at-least-once; consumers dedupe on event id.
+  await tx.insert(outboxEvents).values({
+    eventType: 'ledger.transaction.posted',
+    aggregateType: 'ledger_transaction',
+    aggregateId: txId,
+    payload: {
+      transactionId: txId,
+      category: input.category,
+      description: input.description,
+      reversesId: input.reversesId ?? null,
+      entryCount: plannedEntries.length,
+      seqNo,
+      recordHash,
+    },
+  });
+
   return {
     transactionId: txRecord.id,
     category: input.category,
     description: input.description,
     createdAt: txRecord.createdAt.toISOString(),
     lockOrderApplied: sortedAccountIds,
+    seqNo,
+    recordHash,
     entries: plannedEntries.map((pe, idx) => ({
       id: insertedEntries[idx]?.id ?? '',
       accountId: pe.accountId,

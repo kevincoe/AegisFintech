@@ -2,6 +2,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import type { DbTransaction } from '../../db/index.js';
 import { db } from '../../db/index.js';
 import { accounts, reconciliationBreaks } from '../../db/schema.js';
+import { incrementCounter } from '../../core/metrics.js';
 
 /**
  * ADR-006 — Reconciliation as a Separate Concern.
@@ -53,6 +54,15 @@ export async function runReconciliation(): Promise<ReconciliationRunSummary> {
     // Pin a single snapshot for every read AND write of this run (REPEATABLE READ)
     await tx.execute(sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`);
     return reconcileInSnapshot(tx);
+  }).then((summary) => {
+    incrementCounter('aegis_reconciliation_runs_total');
+    if (summary.breaksOpened > 0) {
+      incrementCounter('aegis_reconciliation_breaks_opened_total', {}, summary.breaksOpened);
+    }
+    if (summary.breaksResolved > 0) {
+      incrementCounter('aegis_reconciliation_breaks_resolved_total', {}, summary.breaksResolved);
+    }
+    return summary;
   });
 }
 

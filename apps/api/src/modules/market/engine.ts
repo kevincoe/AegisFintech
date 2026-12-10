@@ -9,6 +9,7 @@ import {
 } from '../../domain/money/financial-math.js';
 import { postLedgerTransaction } from '../../domain/ledger/post-ledger-transaction.js';
 import { getOrCreateSystemAccount } from '../../domain/ledger/system-accounts.js';
+import { incrementCounter } from '../../core/metrics.js';
 import { transitionOrder } from '../trading/order-state-machine.js';
 import { getAllFxPairs, nudgeFxRates } from '../fx/rates.js';
 
@@ -402,6 +403,11 @@ export async function stepMarketSimulation(): Promise<{
 
     return results;
   });
+
+  incrementCounter('aegis_market_ticks_total');
+  if (totalFilled > 0) {
+    incrementCounter('aegis_limit_orders_filled_total', {}, totalFilled);
+  }
 
   nudgeFxRates(Math.round((Math.random() - 0.5) * 20), Math.round((Math.random() - 0.5) * 20));
 

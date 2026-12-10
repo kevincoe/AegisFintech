@@ -38,7 +38,8 @@
         "CORS_ORIGIN",
         "MARKET_TICK_INTERVAL_MS",
         "IDEMPOTENCY_TTL_HOURS",
-        "RECONCILIATION_INTERVAL_MS"
+        "RECONCILIATION_INTERVAL_MS",
+        "OUTBOX_RELAY_INTERVAL_MS"
       ]
     },
     "test": {
@@ -51,7 +52,8 @@
         "CORS_ORIGIN",
         "MARKET_TICK_INTERVAL_MS",
         "IDEMPOTENCY_TTL_HOURS",
-        "RECONCILIATION_INTERVAL_MS"
+        "RECONCILIATION_INTERVAL_MS",
+        "OUTBOX_RELAY_INTERVAL_MS"
       ]
     },
     "db:push": {

@@ -6,6 +6,9 @@ import { accounts, reconciliationBreaks } from '../../db/schema.js';
 import { AppError } from '../../core/errors.js';
 import { requireAuth } from '../../core/auth.js';
 import { runReconciliation } from '../../domain/reconciliation/reconcile.js';
+import { renderMetrics } from '../../core/metrics.js';
+import { verifyLedgerHashChain } from '../../domain/ledger/verify-chain.js';
+import { subscribeToOutbox } from '../../domain/outbox/relay.js';
 
 const ResolveBreakInputSchema = z.object({
   note: z.string().trim().min(3, 'A resolution note of at least 3 characters is required').max(300),
@@ -103,4 +106,58 @@ export async function opsRoutes(app: FastifyInstance): Promise<void> {
       return { break: resolved };
     }
   );
+
+  /**
+   * GET /metrics — Prometheus text exposition (ADR-009).
+   * Auth required; production would place it behind a network policy instead.
+   */
+  app.get('/metrics', { preHandler: [requireAuth] }, async (_request, reply) => {
+    return reply
+      .header('content-type', 'text/plain; version=0.0.4; charset=utf-8')
+      .send(renderMetrics());
+  });
+
+  /**
+   * GET /api/ops/ledger/verify-chain
+   * ADR-009 tamper-evidence audit: walks the SHA-256 hash chain over
+   * ledger_transactions and pinpoints any forged, reordered, or altered row.
+   */
+  app.get('/api/ops/ledger/verify-chain', { preHandler: [requireAuth] }, async () => {
+    return verifyLedgerHashChain();
+  });
+
+  /**
+   * GET /api/events/stream
+   * SSE fan-out of transactional outbox events (ADR-009). Consumers are
+   * at-least-once — dedupe on event id, exactly like any broker consumer.
+   */
+  app.get('/api/events/stream', { preHandler: [requireAuth] }, async (request, reply) => {
+    reply.raw.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+    });
+
+    reply.raw.write(
+      `data: ${JSON.stringify({ connected: true, timestamp: new Date().toISOString() })}\n\n`
+    );
+
+    const unsubscribe = subscribeToOutbox((event) => {
+      try {
+        reply.raw.write(
+          `data: ${JSON.stringify({
+            eventType: event.eventType,
+            aggregateType: event.aggregateType,
+            aggregateId: event.aggregateId,
+            payload: event.payload,
+            createdAt: event.createdAt.toISOString(),
+          })}\n\n`
+        );
+      } catch {
+        // Client disconnected — the 'close' handler below unsubscribes
+      }
+    });
+
+    request.raw.on('close', () => unsubscribe());
+  });
 }

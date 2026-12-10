@@ -500,6 +500,17 @@ CREATE TRIGGER ledger_entries_no_delete BEFORE DELETE ON ledger_entries
       resolution_note TEXT
     );
     CREATE INDEX IF NOT EXISTS reconciliation_breaks_status_idx ON reconciliation_breaks (status);
+
+    CREATE TABLE IF NOT EXISTS outbox_events (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      event_type VARCHAR(64) NOT NULL,
+      aggregate_type VARCHAR(32) NOT NULL,
+      aggregate_id UUID,
+      payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      published_at TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS outbox_events_unpublished_idx ON outbox_events (created_at) WHERE published_at IS NULL;
   `);
 
   // ADR-007: compliance hold expiry + guarded order state machine history
@@ -542,6 +553,21 @@ CREATE TRIGGER ledger_entries_no_delete BEFORE DELETE ON ledger_entries
     DROP TRIGGER IF EXISTS order_history_no_truncate ON order_status_history;
     CREATE TRIGGER order_history_no_truncate BEFORE TRUNCATE ON order_status_history
       FOR EACH STATEMENT EXECUTE FUNCTION aegis_reject_order_history_mutation();
+  `);
+
+    // ==========================================================================
+    // ADR-009 — Tamper-Evident Hash Chain (columns on ledger_transactions)
+    //
+    // seq_no = monotonic insertion order (assigned under the advisory chain lock
+    // in postLedgerTransaction); prev_hash/record_hash link every posting
+    // SHA-256 chain-style. verify-chain.ts pinpoints forged/reordered rows.
+    // Legacy rows keep NULL hashes (skipped, counted) — their integrity is
+    // still enforced by the ADR-005 append-only + zero-sum triggers.
+    // ==========================================================================
+    await tx.execute(sql`
+    ALTER TABLE ledger_transactions ADD COLUMN IF NOT EXISTS seq_no BIGINT NOT NULL DEFAULT 0;
+    ALTER TABLE ledger_transactions ADD COLUMN IF NOT EXISTS prev_hash VARCHAR(64);
+    ALTER TABLE ledger_transactions ADD COLUMN IF NOT EXISTS record_hash VARCHAR(64);
   `);
   });
 }
