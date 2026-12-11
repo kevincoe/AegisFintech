@@ -209,6 +209,19 @@ describe('Aegis FinTech — ADR-009 Hash Chain, Outbox & Observability', () => {
   it('4. A forged ledger row (bogus record_hash) is detected by the chain verifier', async () => {
     await expect(
       db.transaction(async (tx) => {
+        // Global lock-ordering contract (postLedgerTransaction): any transaction
+        // that writes ledger_entries must lock the involved account rows FIRST,
+        // then the chain lock. Without the row locks, a concurrent writer could
+        // hold FOR UPDATE on these very accounts while waiting for the chain
+        // lock this probe holds — a classic AB-BA inversion Postgres resolves by
+        // killing one of them (deadlock detected, SQLSTATE 40P01).
+        await tx.execute(sql`
+          SELECT id FROM accounts
+          WHERE id IN (${treasuryBrlAccountId}::uuid, ${userBrlAccountId}::uuid)
+          ORDER BY id ASC
+          FOR UPDATE
+        `);
+
         // Hold the advisory chain lock so concurrent writers cannot interleave —
         // the probe is deterministic and always rolls back.
         await tx.execute(sql`

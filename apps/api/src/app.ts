@@ -2,6 +2,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import cors from '@fastify/cors';
 import cookie from '@fastify/cookie';
+import rateLimit from '@fastify/rate-limit';
 import { env } from './config/env.js';
 import { globalErrorHandler } from './core/errors.js';
 import { incrementCounter } from './core/metrics.js';
@@ -53,6 +54,17 @@ export async function buildApp(options?: { logger?: boolean }): Promise<FastifyI
 
   await app.register(cookie, {
     secret: env.JWT_SECRET,
+  });
+
+  // CodeQL js/missing-rate-limiting (alerts #7/#8) — global per-IP rate limit.
+  // A banking API is a DoS target: every handler that touches PostgreSQL gets
+  // a budget before it can spend database time. Expensive routes (hash-chain
+  // verification, SSE, brute-force surfaces like login) tighten this further
+  // per-route via `{ config: { rateLimit: { max, timeWindow } } }` route
+  // options; the 429 response carries a `retry-after` header.
+  await app.register(rateLimit, {
+    max: 300,
+    timeWindow: '1 minute',
   });
 
   app.setErrorHandler(globalErrorHandler);

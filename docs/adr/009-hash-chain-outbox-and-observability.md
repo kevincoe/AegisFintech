@@ -55,6 +55,13 @@ relay demonstrates the pattern at study-case scale.
   first broken link or mismatched hash. A negative test forges a row with a
   bogus `record_hash` **inside a transaction holding the chain lock** (so no
   concurrent writer can interleave) and asserts detection — then rolls back.
+- **Lock-ordering contract:** the chain lock is always the LAST lock a
+  transaction takes — involved account row locks (`SELECT … FOR UPDATE`,
+  sorted) come first. Any transaction that writes `ledger_entries` while
+  holding the chain lock (the forged-row probe included) MUST lock the
+  referenced account rows before the chain lock; inverting that order creates
+  a deadlock cycle with concurrent `postLedgerTransaction` writers (proven
+  empirically under parallel test load — SQLSTATE 40P01 — and fixed).
 
 ### 2. Transactional Outbox (`domain/outbox/relay.ts`)
 

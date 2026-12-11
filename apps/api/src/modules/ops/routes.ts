@@ -26,16 +26,25 @@ export async function opsRoutes(app: FastifyInstance): Promise<void> {
   /**
    * POST /api/ops/reconciliation/run
    * Manually triggers the reconciliation worker (also runs on an interval in server.ts).
+   * CodeQL js/missing-rate-limiting: the worker folds the ENTIRE ledger — the
+   * tightest budget on the surface (10 runs/min per IP is already generous).
    */
-  app.post('/api/ops/reconciliation/run', { preHandler: [requireAuth] }, async () => {
-    return runReconciliation();
-  });
+  app.post(
+    '/api/ops/reconciliation/run',
+    { preHandler: [requireAuth], config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+    async () => {
+      return runReconciliation();
+    }
+  );
 
   /**
    * GET /api/ops/reconciliation/breaks
    * Lists reconciliation breaks (audit register). Optional `?status=OPEN|RESOLVED` filter.
    */
-  app.get('/api/ops/reconciliation/breaks', { preHandler: [requireAuth] }, async (request) => {
+  app.get(
+    '/api/ops/reconciliation/breaks',
+    { preHandler: [requireAuth], config: { rateLimit: { max: 60, timeWindow: '1 minute' } } },
+    async (request) => {
     const { status } = request.query as { status?: 'OPEN' | 'RESOLVED' };
 
     const rows = await db
@@ -75,7 +84,7 @@ export async function opsRoutes(app: FastifyInstance): Promise<void> {
    */
   app.post(
     '/api/ops/reconciliation/breaks/:breakId/resolve',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth], config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
     async (request) => {
       const { breakId } = request.params as { breakId: string };
       const body = ResolveBreakInputSchema.parse(request.body);
@@ -110,28 +119,45 @@ export async function opsRoutes(app: FastifyInstance): Promise<void> {
   /**
    * GET /metrics — Prometheus text exposition (ADR-009).
    * Auth required; production would place it behind a network policy instead.
+   * CodeQL js/missing-rate-limiting: rendering iterates every counter label
+   * set — capped so a flood cannot amplify into CPU burn.
    */
-  app.get('/metrics', { preHandler: [requireAuth] }, async (_request, reply) => {
-    return reply
-      .header('content-type', 'text/plain; version=0.0.4; charset=utf-8')
-      .send(renderMetrics());
-  });
+  app.get(
+    '/metrics',
+    { preHandler: [requireAuth], config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
+    async (_request, reply) => {
+      return reply
+        .header('content-type', 'text/plain; version=0.0.4; charset=utf-8')
+        .send(renderMetrics());
+    }
+  );
 
   /**
    * GET /api/ops/ledger/verify-chain
    * ADR-009 tamper-evidence audit: walks the SHA-256 hash chain over
    * ledger_transactions and pinpoints any forged, reordered, or altered row.
+   * CodeQL js/missing-rate-limiting (alert #8): the walk is O(rows) over the
+   * whole ledger — the most expensive route on the API. Tight cap per IP.
    */
-  app.get('/api/ops/ledger/verify-chain', { preHandler: [requireAuth] }, async () => {
-    return verifyLedgerHashChain();
-  });
+  app.get(
+    '/api/ops/ledger/verify-chain',
+    { preHandler: [requireAuth], config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+    async () => {
+      return verifyLedgerHashChain();
+    }
+  );
 
   /**
    * GET /api/events/stream
    * SSE fan-out of transactional outbox events (ADR-009). Consumers are
    * at-least-once — dedupe on event id, exactly like any broker consumer.
+   * CodeQL js/missing-rate-limiting: each stream pins a socket + subscriber
+   * — connection churn is capped hard (5 new streams/min per IP).
    */
-  app.get('/api/events/stream', { preHandler: [requireAuth] }, async (request, reply) => {
+  app.get(
+    '/api/events/stream',
+    { preHandler: [requireAuth], config: { rateLimit: { max: 5, timeWindow: '1 minute' } } },
+    async (request, reply) => {
     reply.raw.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',

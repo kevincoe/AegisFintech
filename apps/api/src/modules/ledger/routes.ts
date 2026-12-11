@@ -116,7 +116,7 @@ export async function ledgerRoutes(app: FastifyInstance): Promise<void> {
    */
   app.post(
     '/api/ledger/transactions/:transactionId/reverse',
-    { preHandler: [requireAuth] },
+    { preHandler: [requireAuth], config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
     async (request, reply) => {
       const userId = request.authUser!.id;
       const { transactionId } = request.params as { transactionId: string };

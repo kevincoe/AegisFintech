@@ -67,3 +67,63 @@ FAPI exists to protect ecosystems where **untrusted third-party clients**
 - **Trade-off:** hand-rolled crypto is a teaching artifact, not a production
   recommendation — documented loudly here so nobody ships it. The delta to a
   FAPI-conformant deployment is fully enumerated above.
+
+## Addendum: Rate Limiting & Authenticated Logout (CodeQL remediation)
+
+The CI security scan (CodeQL, `security-extended`) flagged three findings on
+the hardening branch, all now fixed:
+
+### 1. Missing rate limiting — `js/missing-rate-limiting` (alerts #7, #8)
+
+**Finding:** handlers that touch PostgreSQL (logout, `GET
+/api/ops/ledger/verify-chain`, reconciliation run, SSE stream, `/metrics`)
+had no request budget, enabling denial-of-service by request flood.
+
+**Fix:** the official `@fastify/rate-limit` plugin (Fastify's own security
+plugin — idiomatic over hand-rolling) registered globally in `app.ts` before
+route registration: **300 requests/min per IP** as the safety net, with
+per-route budgets via route options (`{ config: { rateLimit: { max,
+timeWindow } } }` — the plugin gives each configured route its own isolated
+counter store):
+
+| Surface | Budget | Rationale |
+|---|---|---|
+| `POST /api/auth/register` | 5/min | scrypt + multi-row provisioning, unauthenticated |
+| `POST /api/auth/login` | 10/min | brute-force / credential-stuffing surface |
+| `POST /api/auth/logout` | 30/min | authenticated revocation write |
+| `GET /api/ops/ledger/verify-chain` | 10/min | O(rows) full-chain SHA-256 walk |
+| `POST /api/ops/reconciliation/run` | 10/min | folds the entire ledger |
+| `POST /api/ops/reconciliation/breaks/:id/resolve` | 30/min | audited write |
+| `GET /api/ops/reconciliation/breaks` | 60/min | register listing |
+| `GET /metrics` | 30/min | label-set render |
+| `GET /api/events/stream` | 5/min | each SSE stream pins a socket |
+| `POST /api/ledger/transactions/:id/reverse` | 30/min | financial mutation |
+| everything else | 300/min | global default |
+
+429 responses carry `retry-after` (plugin default). In-memory store is
+sufficient for one instance; production would use the plugin's Redis store
+for multi-replica consistency — the per-route option surface is identical.
+
+### 2. User-controlled bypass of security check — `js/user-controlled-bypass` (alert #9)
+
+**Finding:** `POST /api/auth/logout` guarded its sensitive revocation write
+with `if (token)` — a purely user-controlled condition on an unauthenticated
+route. Anyone could POST any token string and drive the blacklist-write path.
+
+**Fix:** the route now carries `preHandler: [requireAuth]` (signature,
+expiry, and revocation status verified before the handler runs) and the
+revocation write is additionally tied to the authenticated principal:
+
+```ts
+if (payload.jti && payload.sub === request.authUser!.id) { … }
+```
+
+A caller can therefore only ever blacklist **their own** session; a presented
+token whose `sub` mismatches the authenticated identity is never written.
+Web-client compatibility is preserved: `requireAuth` accepts both the Bearer
+header and the `aegis_token` HttpOnly cookie, and the SPA sends both.
+
+**Tests:** `tests/integration/rate-limit-and-logout-hardening.integration.test.ts`
+proves the caps (429 + `retry-after` after the budget, per-route isolation),
+anonymous/garbage logout rejection (401), and that a logout revokes only the
+caller's own jti while another user's session survives.
