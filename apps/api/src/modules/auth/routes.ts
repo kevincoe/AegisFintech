@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { randomInt } from 'node:crypto';
 import { eq, asc } from 'drizzle-orm';
 import { LoginInputSchema, RegisterInputSchema } from '@aegis/shared';
 import { db, type DbTransaction } from '../../db/index.js';
@@ -69,9 +70,11 @@ export async function createUserWithAccounts(
     throw new AppError('INTERNAL_ERROR', 'Failed to create user', 500);
   }
 
+  // CodeQL js/insecure-randomness: account identifiers must not come from a
+  // predictable PRNG. crypto.randomInt is Node's CSPRNG (native, zero new
+  // dependencies). Distribution and format unchanged: XXXX-X.
   const prefix =
-    input.accountPrefix ??
-    `${Math.floor(1000 + Math.random() * 9000)}-${Math.floor(1 + Math.random() * 9)}`;
+    input.accountPrefix ?? `${randomInt(1000, 10000)}-${randomInt(1, 10)}`;
 
   const createdAccounts = await tx
     .insert(accounts)

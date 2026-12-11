@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { randomInt } from 'node:crypto';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import {
   CreateSavingsVaultInputSchema,
@@ -69,7 +70,9 @@ export async function savingsRoutes(app: FastifyInstance): Promise<void> {
       statusCode: 201,
       handler: async (tx) => {
         const spec = PRODUCT_CATALOG[body.productType];
-        const vaultAccNumber = `VAULT-${Math.floor(100000 + Math.random() * 900000)}`;
+        // CodeQL js/insecure-randomness: CSPRNG for the account identifier
+        // (format unchanged: VAULT-XXXXXX, 6 digits).
+        const vaultAccNumber = `VAULT-${randomInt(100000, 1000000)}`;
 
         const [backingAccount] = await tx
           .insert(accounts)
