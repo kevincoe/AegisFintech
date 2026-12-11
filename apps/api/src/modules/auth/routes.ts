@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { randomInt } from 'node:crypto';
 import { eq, asc } from 'drizzle-orm';
 import { LoginInputSchema, RegisterInputSchema } from '@aegis/shared';
 import { db, type DbTransaction } from '../../db/index.js';
@@ -6,6 +7,7 @@ import {
   accounts,
   financialAccountRoles,
   kycProfiles,
+  revokedJtis,
   suitabilityProfiles,
   users,
 } from '../../db/schema.js';
@@ -68,9 +70,11 @@ export async function createUserWithAccounts(
     throw new AppError('INTERNAL_ERROR', 'Failed to create user', 500);
   }
 
+  // CodeQL js/insecure-randomness: account identifiers must not come from a
+  // predictable PRNG. crypto.randomInt is Node's CSPRNG (native, zero new
+  // dependencies). Distribution and format unchanged: XXXX-X.
   const prefix =
-    input.accountPrefix ??
-    `${Math.floor(1000 + Math.random() * 9000)}-${Math.floor(1 + Math.random() * 9)}`;
+    input.accountPrefix ?? `${randomInt(1000, 10000)}-${randomInt(1, 10)}`;
 
   const createdAccounts = await tx
     .insert(accounts)
@@ -194,7 +198,12 @@ export async function createUserWithAccounts(
 }
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
-  app.post('/api/auth/register', async (request, reply) => {
+  // CodeQL js/missing-rate-limiting: registration is an expensive, unauthenticated
+  // write path (scrypt hash + multi-row account provisioning) — hard cap per IP.
+  app.post(
+    '/api/auth/register',
+    { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } },
+    async (request, reply) => {
     const body = RegisterInputSchema.parse(request.body);
 
     const { user, accountNumber } = await db.transaction(async (tx) =>
@@ -221,7 +230,13 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     });
   });
 
-  app.post('/api/auth/login', async (request, reply) => {
+  // CodeQL js/missing-rate-limiting: login performs a scrypt comparison + DB
+  // lookup per attempt — the classic brute-force DoS/credential-stuffing
+  // surface. Tight cap per IP.
+  app.post(
+    '/api/auth/login',
+    { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+    async (request, reply) => {
     const body = LoginInputSchema.parse(request.body);
 
     const [user] = await db
@@ -260,10 +275,34 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
-  app.post('/api/auth/logout', async (_request, reply) => {
-    reply.clearCookie('aegis_token', { path: '/' });
-    return { ok: true };
-  });
+  // CodeQL #9/#10 (js/user-controlled-bypass) — final fix: this handler no
+  // longer re-extracts or re-parses the caller's token at all. requireAuth
+  // authenticates the request and stashes the verified session id on
+  // request.authJti (revocability is a mandatory invariant — requireAuth
+  // rejects tokens without a `jti`). The revocation write below is therefore
+  // UNCONDITIONAL: no user-controlled guard wraps the sensitive action, and
+  // the jti/user pair cannot diverge because both come from the same verified
+  // payload. CodeQL #7 (js/missing-rate-limiting): authenticated revocation
+  // writes still hit PostgreSQL, so logout floods stay capped per IP.
+  app.post(
+    '/api/auth/logout',
+    {
+      preHandler: [requireAuth],
+      config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
+    },
+    async (request, reply) => {
+      // ADR-005 (Phase 1): genuine revocation — blacklist the session
+      // requireAuth just authenticated, so a copied/stolen token cannot be
+      // replayed until its natural expiry.
+      await db
+        .insert(revokedJtis)
+        .values({ jti: request.authJti!, userId: request.authUser!.id })
+        .onConflictDoNothing();
+
+      reply.clearCookie('aegis_token', { path: '/' });
+      return { ok: true };
+    }
+  );
 
   app.get('/api/auth/me', { preHandler: [requireAuth] }, async (request) => {
     const userId = request.authUser!.id;

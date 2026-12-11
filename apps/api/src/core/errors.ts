@@ -18,8 +18,10 @@ export type ErrorCode =
   | 'INVALID_ORDER_STATE'
   | 'KYC_TIER_INSUFFICIENT'
   | 'RESTRICTED_SECURITY'
+  | 'LEDGER_ALREADY_REVERSED'
   | 'SUITABILITY_EXPIRED'
   | 'SUITABILITY_ATTESTATION_REQUIRED'
+  | 'RATE_LIMITED'
   | 'INTERNAL_ERROR';
 
 /**
@@ -62,6 +64,23 @@ export function globalErrorHandler(
         code: 'VALIDATION_ERROR',
         message: error.errors.map((e) => `${e.path.join('.') || 'input'}: ${e.message}`).join('; '),
         details: error.flatten().fieldErrors,
+      },
+    });
+    return;
+  }
+
+  // Fastify-style errors carrying an explicit client-error status: @fastify/rate-limit
+  // signals an exceeded budget by THROWING an error with `statusCode = 429` (its
+  // errorResponseBuilder), which must surface as a real 429 — not be collapsed
+  // into the generic 500 below. The `retry-after` header set by the plugin tells
+  // the client when to come back; the message here stays generic so no internals
+  // leak. (CodeQL remediation: alerts #7/#8.)
+  const fastifyStatusCode = (error as FastifyError).statusCode;
+  if (typeof fastifyStatusCode === 'number' && fastifyStatusCode === 429) {
+    reply.status(429).send({
+      error: {
+        code: 'RATE_LIMITED',
+        message: 'Too many requests. Please retry later — see the retry-after header.',
       },
     });
     return;

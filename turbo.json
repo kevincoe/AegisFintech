@@ -36,7 +36,10 @@
         "DATABASE_URL",
         "JWT_SECRET",
         "CORS_ORIGIN",
-        "MARKET_TICK_INTERVAL_MS"
+        "MARKET_TICK_INTERVAL_MS",
+        "IDEMPOTENCY_TTL_HOURS",
+        "RECONCILIATION_INTERVAL_MS",
+        "OUTBOX_RELAY_INTERVAL_MS"
       ]
     },
     "test": {
@@ -47,7 +50,10 @@
         "DATABASE_URL",
         "JWT_SECRET",
         "CORS_ORIGIN",
-        "MARKET_TICK_INTERVAL_MS"
+        "MARKET_TICK_INTERVAL_MS",
+        "IDEMPOTENCY_TTL_HOURS",
+        "RECONCILIATION_INTERVAL_MS",
+        "OUTBOX_RELAY_INTERVAL_MS"
       ]
     },
     "db:push": {

@@ -11,6 +11,7 @@ import {
   uniqueIndex,
   index,
 } from 'drizzle-orm/pg-core';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 
 // ============================================================================
 // 1. Users
@@ -62,12 +63,31 @@ export const ledgerTransactions = pgTable(
     id: uuid('id').defaultRandom().primaryKey(),
     idempotencyKey: varchar('idempotency_key', { length: 128 }),
     category: varchar('category', { length: 32 }).notNull(),
-    // 'WELCOME_BONUS' | 'TRANSFER' | 'BILL_PAYMENT' | 'SAVINGS_DEPOSIT' | 'SAVINGS_REDEEM' | 'SAVINGS_YIELD' | 'FX_EXCHANGE' | 'STOCK_BUY' | 'STOCK_SELL'
+    // 'WELCOME_BONUS' | 'TRANSFER' | 'BILL_PAYMENT' | 'SAVINGS_DEPOSIT' | 'SAVINGS_REDEEM' | 'SAVINGS_YIELD' | 'FX_EXCHANGE' | 'STOCK_BUY' | 'STOCK_SELL' | 'REVERSAL'
     description: varchar('description', { length: 240 }).notNull(),
     metadata: jsonb('metadata').$type<Record<string, unknown>>().default({}).notNull(),
+    // ADR-005: append-only correction — a REVERSAL posting links to the original it offsets.
+    // At most one reversal per original (partial unique index in migrate.ts).
+    reversesId: uuid('reverses_id').references((): AnyPgColumn => ledgerTransactions.id),
+    // ADR-006 bi-temporality: `effective_at` = when the movement economically took place
+    // (value date); `recorded_at` = when the system learned about it. Two independent time
+    // axes enable as-of / as-was queries, correct cut-off reconciliation, and backdated
+    // corrections that never rewrite history.
+    effectiveAt: timestamp('effective_at', { withTimezone: true }).defaultNow().notNull(),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).defaultNow().notNull(),
+    // ADR-009 tamper-evident hash chain: `seq_no` is the monotonic insertion
+    // sequence assigned under the advisory chain lock; `prev_hash`/`record_hash`
+    // link every posting SHA-256 chain-style. NULL hashes = legacy rows from
+    // before the chain existed (covered by the append-only + zero-sum triggers).
+    seqNo: bigint('seq_no', { mode: 'number' }).notNull().default(0),
+    prevHash: varchar('prev_hash', { length: 64 }),
+    recordHash: varchar('record_hash', { length: 64 }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  (table) => [index('ledger_tx_created_at_idx').on(table.createdAt)]
+  (table) => [
+    index('ledger_tx_created_at_idx').on(table.createdAt),
+    index('ledger_tx_effective_at_idx').on(table.effectiveAt),
+  ]
 );
 
 export const ledgerEntries = pgTable(
@@ -198,11 +218,33 @@ export const tradeOrders = pgTable(
     ledgerTransactionId: uuid('ledger_transaction_id').references(() => ledgerTransactions.id),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     executedAt: timestamp('executed_at', { withTimezone: true }),
+    // ADR-007: compliance holds are finite — an order waiting for supervisory
+    // sign-off beyond this instant is auto-cancelled by the hold-expiry sweeper
+    // and its escrow is released. NULL = no hold deadline.
+    holdExpiresAt: timestamp('hold_expires_at', { withTimezone: true }),
   },
   (table) => [
     index('trade_orders_user_idx').on(table.userId, table.createdAt),
     index('trade_orders_open_symbol_idx').on(table.status, table.symbol),
   ]
+);
+
+// ADR-007: append-only transition history for every guarded order state change
+export const orderStatusHistory = pgTable(
+  'order_status_history',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    orderId: uuid('order_id')
+      .notNull()
+      .references(() => tradeOrders.id, { onDelete: 'cascade' }),
+    fromStatus: varchar('from_status', { length: 32 }), // NULL = order creation
+    toStatus: varchar('to_status', { length: 32 }).notNull(),
+    eventSource: varchar('event_source', { length: 24 }).notNull(), // 'CLIENT' | 'SYSTEM_TICKER' | 'COMPLIANCE_OFFICER' | 'HOLD_EXPIRY_SWEEPER' | 'SEED'
+    triggeredByUserId: uuid('triggered_by_user_id').references(() => users.id),
+    reason: text('reason'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('order_status_history_order_idx').on(table.orderId, table.createdAt)]
 );
 
 // ============================================================================
@@ -454,4 +496,53 @@ export const complianceAuditLogs = pgTable(
     index('compliance_audit_created_idx').on(table.createdAt),
     index('compliance_audit_user_idx').on(table.userId),
   ]
+);
+
+// ============================================================================
+// 14. JWT Revocation List (ADR-005 — logout genuinely invalidates the token)
+// ============================================================================
+export const revokedJtis = pgTable('revoked_jtis', {
+  jti: varchar('jti', { length: 64 }).primaryKey(),
+  userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+// ============================================================================
+// 15. Reconciliation Breaks (ADR-006 — fold-vs-materialized balance audit)
+// ============================================================================
+export const reconciliationBreaks = pgTable(
+  'reconciliation_breaks',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    // NULL account_id for institution-wide checks (e.g. GLOBAL_ZERO_SUM per currency)
+    accountId: uuid('account_id').references(() => accounts.id, { onDelete: 'cascade' }),
+    currency: varchar('currency', { length: 3 }),
+    checkType: varchar('check_type', { length: 32 }).notNull(), // 'MATERIALIZED_DRIFT' | 'GLOBAL_ZERO_SUM'
+    expectedBalanceCents: bigint('expected_balance_cents', { mode: 'number' }).notNull(),
+    foldedBalanceCents: bigint('folded_balance_cents', { mode: 'number' }).notNull(),
+    deltaCents: bigint('delta_cents', { mode: 'number' }).notNull(),
+    status: varchar('status', { length: 16 }).notNull().default('OPEN'), // 'OPEN' | 'RESOLVED'
+    details: jsonb('details').$type<Record<string, unknown>>().default({}).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+    resolutionNote: text('resolution_note'),
+  },
+  (table) => [index('reconciliation_breaks_status_idx').on(table.status)]
+);
+
+// ============================================================================
+// 16. Transactional Outbox (ADR-009 — events emitted atomically with postings)
+// ============================================================================
+export const outboxEvents = pgTable(
+  'outbox_events',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    eventType: varchar('event_type', { length: 64 }).notNull(),
+    aggregateType: varchar('aggregate_type', { length: 32 }).notNull(),
+    aggregateId: uuid('aggregate_id'),
+    payload: jsonb('payload').$type<Record<string, unknown>>().default({}).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    publishedAt: timestamp('published_at', { withTimezone: true }),
+  },
+  (table) => [index('outbox_events_created_idx').on(table.createdAt)]
 );

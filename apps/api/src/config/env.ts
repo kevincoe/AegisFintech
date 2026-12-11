@@ -45,6 +45,18 @@ const EnvSchema = z.object({
     .default('aegis-fintech-study-case-super-secret-jwt-key-2026'),
   CORS_ORIGIN: z.string().default('http://localhost:5173'),
   MARKET_TICK_INTERVAL_MS: z.coerce.number().int().min(500).default(2500),
+  // ADR-005: Idempotency keys are a finite-window contract (Stripe uses 24h, settlement APIs 48h).
+  // Records older than this window are purged so keys stop acting as permanent deduplication.
+  IDEMPOTENCY_TTL_HOURS: z.coerce.number().int().min(1).default(24),
+  // ADR-006: how often the reconciliation worker folds the immutable ledger and
+  // compares it against materialized balances (drift detection).
+  RECONCILIATION_INTERVAL_MS: z.coerce.number().int().min(1000).default(60_000),
+  // ADR-007: compliance holds (PENDING_COMPLIANCE_APPROVAL) are finite — orders
+  // awaiting supervisory sign-off beyond this window are auto-cancelled and their
+  // escrow released by the hold-expiry sweeper.
+  COMPLIANCE_HOLD_TTL_HOURS: z.coerce.number().int().min(1).default(24),
+  // ADR-009: how often the transactional outbox relay publishes pending events.
+  OUTBOX_RELAY_INTERVAL_MS: z.coerce.number().int().min(500).default(5_000),
 });
 
 const parsed = EnvSchema.safeParse(process.env);

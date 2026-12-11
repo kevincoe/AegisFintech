@@ -1,8 +1,11 @@
 import Fastify, { type FastifyInstance } from 'fastify';
+import { randomUUID } from 'node:crypto';
 import cors from '@fastify/cors';
 import cookie from '@fastify/cookie';
+import rateLimit from '@fastify/rate-limit';
 import { env } from './config/env.js';
 import { globalErrorHandler } from './core/errors.js';
+import { incrementCounter } from './core/metrics.js';
 import { authRoutes } from './modules/auth/routes.js';
 import { accountRoutes } from './modules/accounts/routes.js';
 import { transferRoutes } from './modules/transfers/routes.js';
@@ -10,19 +13,58 @@ import { savingsRoutes } from './modules/savings/routes.js';
 import { fxRoutes } from './modules/fx/routes.js';
 import { tradingRoutes } from './modules/trading/routes.js';
 import { crmRoutes } from './modules/crm/routes.js';
+import { ledgerRoutes } from './modules/ledger/routes.js';
+import { opsRoutes } from './modules/ops/routes.js';
 
 export async function buildApp(options?: { logger?: boolean }): Promise<FastifyInstance> {
   const app = Fastify({
     logger: options?.logger ?? env.NODE_ENV === 'development',
+    // ADR-009: correlation ID — adopt the inbound x-request-id or mint one.
+    // pino automatically includes request.id in every request-scoped log line.
+    genReqId: (request) => {
+      const incoming = request.headers['x-request-id'];
+      return typeof incoming === 'string' && incoming.length > 0 && incoming.length <= 128
+        ? incoming
+        : randomUUID();
+    },
   });
 
+  // ADR-009: correlation header on every response + per-route HTTP counters
+  app.addHook('onRequest', async (request, reply) => {
+    reply.header('x-request-id', request.id);
+  });
+
+  app.addHook('onResponse', async (request, reply) => {
+    incrementCounter('aegis_http_requests_total', {
+      method: request.method,
+      route: request.routeOptions?.url ?? 'unmatched',
+      status: reply.statusCode,
+    });
+  });
+
+  // ADR-005 (Phase 1 hardening): strict CORS allowlist. Reflecting ANY origin (`origin: true`)
+  // on credentialed requests is a cross-site attack vector — the allowlist comes from the
+  // validated CORS_ORIGIN env var (comma-separated list of trusted origins).
   await app.register(cors, {
-    origin: true,
+    origin: env.CORS_ORIGIN.split(',')
+      .map((origin) => origin.trim())
+      .filter(Boolean),
     credentials: true,
   });
 
   await app.register(cookie, {
     secret: env.JWT_SECRET,
+  });
+
+  // CodeQL js/missing-rate-limiting (alerts #7/#8) — global per-IP rate limit.
+  // A banking API is a DoS target: every handler that touches PostgreSQL gets
+  // a budget before it can spend database time. Expensive routes (hash-chain
+  // verification, SSE, brute-force surfaces like login) tighten this further
+  // per-route via `{ config: { rateLimit: { max, timeWindow } } }` route
+  // options; the 429 response carries a `retry-after` header.
+  await app.register(rateLimit, {
+    max: 300,
+    timeWindow: '1 minute',
   });
 
   app.setErrorHandler(globalErrorHandler);
@@ -41,6 +83,8 @@ export async function buildApp(options?: { logger?: boolean }): Promise<FastifyI
   await app.register(fxRoutes);
   await app.register(tradingRoutes);
   await app.register(crmRoutes);
+  await app.register(ledgerRoutes);
+  await app.register(opsRoutes);
 
   return app;
 }

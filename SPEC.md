@@ -19,7 +19,12 @@ studies/
 │   ├── 001-selective-complexity-and-vertical-slices.md
 │   ├── 002-double-entry-ledger-and-integer-money.md
 │   ├── 003-concurrency-locks-and-idempotency.md
-│   └── 004-market-engine-and-order-execution.md
+│   ├── 004-market-engine-and-order-execution.md
+│   ├── 005-storage-layer-invariants-and-reversals.md
+│   ├── 006-bitemporal-ledger-and-reconciliation.md
+│   ├── 007-guarded-order-state-machine-and-fee-attribution.md
+│   ├── 008-api-security-posture-fapi-delta.md
+│   └── 009-hash-chain-outbox-and-observability.md
 ├── packages/shared/
 │   └── src/
 │       ├── money.ts
@@ -28,11 +33,14 @@ studies/
 ├── apps/api/
 │   └── src/
 │       ├── config/env.ts
-│       ├── core/ (errors.ts, auth.ts, idempotency.ts)
+│       ├── core/ (errors.ts, auth.ts, idempotency.ts, retention.ts, metrics.ts)
 │       ├── db/ (index.ts, schema.ts, seed.ts)
 │       ├── domain/
 │       │   ├── money/financial-math.ts
-│       │   └── ledger/post-ledger-transaction.ts
+│       │   ├── ledger/ (post-ledger-transaction.ts, reverse-ledger-transaction.ts,
+│       │   │           balance-as-of.ts, verify-chain.ts, system-accounts.ts)
+│       │   ├── outbox/relay.ts
+│       │   └── reconciliation/reconcile.ts
 │       └── modules/
 │           ├── auth/
 │           ├── accounts/
@@ -40,7 +48,9 @@ studies/
 │           ├── savings/
 │           ├── fx/
 │           ├── market/
-│           └── trading/
+│           ├── trading/ (routes.ts, compliance-engine.ts, order-state-machine.ts, hold-expiry.ts)
+│           ├── ledger/
+│           └── ops/
 └── apps/web/
     └── src/
         ├── api/client.ts

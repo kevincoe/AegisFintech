@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { and, asc, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { PlaceOrderInputSchema, type CurrencyCode } from '@aegis/shared';
 import { db } from '../../db/index.js';
@@ -11,9 +11,11 @@ import {
   restrictedSecurities,
   tradeOrders,
 } from '../../db/schema.js';
+import { env } from '../../config/env.js';
 import { AppError } from '../../core/errors.js';
 import { requireAuth } from '../../core/auth.js';
 import { executeIdempotent } from '../../core/idempotency.js';
+import { appendOrderStatusHistory, transitionOrder } from './order-state-machine.js';
 import {
   calculateBrokerageFee,
   calculatePortfolioAfterBuy,
@@ -391,8 +393,20 @@ export async function tradingRoutes(app: FastifyInstance): Promise<void> {
               status: 'PENDING_COMPLIANCE_APPROVAL',
               ledgerTransactionId: null,
               executedAt: null,
+              // ADR-007: holds are finite — the expiry sweeper cancels and releases
+              // the escrow of any hold left waiting beyond this window.
+              holdExpiresAt: new Date(Date.now() + env.COMPLIANCE_HOLD_TTL_HOURS * 3_600_000),
             })
             .returning();
+
+          await appendOrderStatusHistory(tx, {
+            orderId: heldOrder!.id,
+            fromStatus: null,
+            toStatus: 'PENDING_COMPLIANCE_APPROVAL',
+            eventSource: 'CLIENT',
+            triggeredByUserId: userId,
+            reason: 'Gate 4 concentration hold — awaiting supervisory sign-off.',
+          });
 
           await tx.insert(complianceOverrides).values({
             orderId: heldOrder!.id,
@@ -421,6 +435,14 @@ export async function tradingRoutes(app: FastifyInstance): Promise<void> {
             'SYS-MARKET-CLEARING',
             currency
           );
+          // ADR-007: brokerage fee revenue is attributed to an explicit revenue
+          // account instead of silently accumulating inside the clearing house —
+          // the closed-loop invariant becomes visible and auditable.
+          const feesAccount = await getOrCreateSystemAccount(
+            tx,
+            'SYS-FEES-REVENUE',
+            currency
+          );
 
           if (body.side === 'BUY') {
             const totalDebitCents = grossCents + feeCents;
@@ -446,7 +468,13 @@ export async function tradingRoutes(app: FastifyInstance): Promise<void> {
                 {
                   accountId: clearingAccount.id,
                   direction: 'CREDIT',
-                  amountCents: totalDebitCents,
+                  amountCents: grossCents,
+                  currency,
+                },
+                {
+                  accountId: feesAccount.id,
+                  direction: 'CREDIT',
+                  amountCents: feeCents,
                   currency,
                 },
               ],
@@ -504,6 +532,15 @@ export async function tradingRoutes(app: FastifyInstance): Promise<void> {
                 executedAt: new Date(),
               })
               .returning();
+
+            await appendOrderStatusHistory(tx, {
+              orderId: order!.id,
+              fromStatus: null,
+              toStatus: 'FILLED',
+              eventSource: 'CLIENT',
+              triggeredByUserId: userId,
+              reason: 'Immediate fill at order entry.',
+            });
 
             if (body.hasClientAttestation) {
               await tx.insert(complianceOverrides).values({
@@ -565,7 +602,10 @@ export async function tradingRoutes(app: FastifyInstance): Promise<void> {
               })
               .where(eq(portfolios.id, existingPos.id));
 
-            const netProceedsCents = Math.max(1, grossCents - feeCents);
+            // ADR-007: the clearing house pays the FULL gross; the client is credited
+            // the net proceeds and the fee is explicitly attributed to the revenue
+            // account. DEBIT gross = CREDIT net + CREDIT fee — still zero-sum.
+            const netProceedsCents = grossCents - feeCents;
 
             const receipt = await postLedgerTransaction(tx, {
               idempotencyKey,
@@ -584,13 +624,19 @@ export async function tradingRoutes(app: FastifyInstance): Promise<void> {
                 {
                   accountId: clearingAccount.id,
                   direction: 'DEBIT',
-                  amountCents: netProceedsCents,
+                  amountCents: grossCents,
                   currency,
                 },
                 {
                   accountId: userChecking.id,
                   direction: 'CREDIT',
                   amountCents: netProceedsCents,
+                  currency,
+                },
+                {
+                  accountId: feesAccount.id,
+                  direction: 'CREDIT',
+                  amountCents: feeCents,
                   currency,
                 },
               ],
@@ -614,6 +660,15 @@ export async function tradingRoutes(app: FastifyInstance): Promise<void> {
                 executedAt: new Date(),
               })
               .returning();
+
+            await appendOrderStatusHistory(tx, {
+              orderId: order!.id,
+              fromStatus: null,
+              toStatus: 'FILLED',
+              eventSource: 'CLIENT',
+              triggeredByUserId: userId,
+              reason: 'Immediate fill at order entry.',
+            });
 
             if (body.hasClientAttestation) {
               await tx.insert(complianceOverrides).values({
@@ -712,6 +767,15 @@ export async function tradingRoutes(app: FastifyInstance): Promise<void> {
             })
             .returning();
 
+          await appendOrderStatusHistory(tx, {
+            orderId: order!.id,
+            fromStatus: null,
+            toStatus: 'OPEN',
+            eventSource: 'CLIENT',
+            triggeredByUserId: userId,
+            reason: 'Limit order entered in the book with escrow locked.',
+          });
+
           return {
             order: {
               ...order!,
@@ -755,15 +819,19 @@ export async function tradingRoutes(app: FastifyInstance): Promise<void> {
           throw new AppError('NOT_FOUND', 'Trade order not found', 404);
         }
 
-        if (!inArray(tradeOrders.status, ['OPEN', 'PENDING_COMPLIANCE_APPROVAL']) || (order.status !== 'OPEN' && order.status !== 'PENDING_COMPLIANCE_APPROVAL')) {
-          throw new AppError(
-            'INVALID_ORDER_STATE',
-            `Cannot cancel order in status "${order.status}".`,
-            400
-          );
-        }
+        // ADR-007: guarded state-machine transition FIRST — row lock + conditional
+        // update + append-only history. Two concurrent cancels: exactly one wins;
+        // the loser gets 409 and never touches the escrow (no double-release).
+        const { order: cancelledOrder, fromStatus } = await transitionOrder(tx, {
+          orderId: order.id,
+          fromStatuses: ['OPEN', 'PENDING_COMPLIANCE_APPROVAL'],
+          toStatus: 'CANCELLED',
+          eventSource: 'CLIENT',
+          triggeredByUserId: userId,
+          reason: 'Cancelled by client.',
+        });
 
-        if (order.status === 'PENDING_COMPLIANCE_APPROVAL') {
+        if (fromStatus === 'PENDING_COMPLIANCE_APPROVAL') {
           await tx
             .update(complianceOverrides)
             .set({
@@ -771,37 +839,36 @@ export async function tradingRoutes(app: FastifyInstance): Promise<void> {
               reviewerRationale: 'Order cancelled by client prior to compliance review.',
               reviewedAt: new Date(),
             })
-            .where(and(eq(complianceOverrides.orderId, order.id), eq(complianceOverrides.status, 'PENDING')));
+            .where(
+              and(
+                eq(complianceOverrides.orderId, cancelledOrder.id),
+                eq(complianceOverrides.status, 'PENDING')
+              )
+            );
         }
 
-        if (order.side === 'BUY') {
-          const lockedEscrow = order.totalGrossCents + order.feeCents;
+        if (cancelledOrder.side === 'BUY') {
+          const lockedEscrow = cancelledOrder.totalGrossCents + cancelledOrder.feeCents;
           await tx.execute(sql`
             UPDATE accounts
             SET locked_balance_cents = GREATEST(0, locked_balance_cents - ${lockedEscrow})
             WHERE user_id = ${userId}::uuid
-              AND currency = ${order.currency}
+              AND currency = ${cancelledOrder.currency}
               AND account_type = 'CHECKING'
           `);
         } else {
           await tx.execute(sql`
             UPDATE portfolios
-            SET locked_quantity = GREATEST(0, locked_quantity - ${order.quantity})
+            SET locked_quantity = GREATEST(0, locked_quantity - ${cancelledOrder.quantity})
             WHERE user_id = ${userId}::uuid
-              AND symbol = ${order.symbol}
+              AND symbol = ${cancelledOrder.symbol}
           `);
         }
 
-        const [cancelled] = await tx
-          .update(tradeOrders)
-          .set({ status: 'CANCELLED' })
-          .where(eq(tradeOrders.id, order.id))
-          .returning();
-
         return {
           order: {
-            ...cancelled!,
-            createdAt: cancelled!.createdAt.toISOString(),
+            ...cancelledOrder,
+            createdAt: cancelledOrder.createdAt.toISOString(),
             executedAt: null,
           },
         };

@@ -22,6 +22,7 @@ import { ensureDefaultAssets } from '../modules/market/engine.js';
 import { getOrCreateSystemAccount } from '../domain/ledger/system-accounts.js';
 import { postLedgerTransaction } from '../domain/ledger/post-ledger-transaction.js';
 import { calculateBrokerageFee } from '../domain/money/financial-math.js';
+import { appendOrderStatusHistory } from '../modules/trading/order-state-machine.js';
 
 async function ensureCrmSeedData(
   tx: DbTransaction,
@@ -257,6 +258,7 @@ export async function seedDatabase(): Promise<void> {
       await getOrCreateSystemAccount(tx, 'SYS-FX-POOL', currency);
       await getOrCreateSystemAccount(tx, 'SYS-MARKET-CLEARING', currency);
       await getOrCreateSystemAccount(tx, 'SYS-BILL-SETTLEMENT', currency);
+      await getOrCreateSystemAccount(tx, 'SYS-FEES-REVENUE', currency);
     }
 
     // 2. Ensure Default Stock Market Assets
@@ -383,6 +385,7 @@ export async function seedDatabase(): Promise<void> {
 
     // 8. Seed a sample Stock Purchase for Alice (100 PETR4 @ R$ 37,50 -> R$ 3.750,00 + fee)
     const clearingBrl = await getOrCreateSystemAccount(tx, 'SYS-MARKET-CLEARING', 'BRL');
+    const feesBrl = await getOrCreateSystemAccount(tx, 'SYS-FEES-REVENUE', 'BRL');
     const grossBuy = 100 * 3750;
     const feeBuy = calculateBrokerageFee(grossBuy);
     const totalBuy = grossBuy + feeBuy;
@@ -400,7 +403,9 @@ export async function seedDatabase(): Promise<void> {
       },
       postings: [
         { accountId: aliceBrl.id, direction: 'DEBIT', amountCents: totalBuy, currency: 'BRL' },
-        { accountId: clearingBrl.id, direction: 'CREDIT', amountCents: totalBuy, currency: 'BRL' },
+        // ADR-007: fee revenue attributed to an explicit revenue account
+        { accountId: clearingBrl.id, direction: 'CREDIT', amountCents: grossBuy, currency: 'BRL' },
+        { accountId: feesBrl.id, direction: 'CREDIT', amountCents: feeBuy, currency: 'BRL' },
       ],
     });
 
@@ -413,7 +418,9 @@ export async function seedDatabase(): Promise<void> {
       realizedPnlCents: 0,
     });
 
-    await tx.insert(tradeOrders).values({
+    const [seededOrder] = await tx
+      .insert(tradeOrders)
+      .values({
       userId: alice.id,
       symbol: 'PETR4',
       side: 'BUY',
@@ -427,6 +434,16 @@ export async function seedDatabase(): Promise<void> {
       status: 'FILLED',
       ledgerTransactionId: stockReceipt.transactionId,
       executedAt: new Date(),
+      })
+      .returning();
+
+    await appendOrderStatusHistory(tx, {
+      orderId: seededOrder!.id,
+      fromStatus: null,
+      toStatus: 'FILLED',
+      eventSource: 'SEED',
+      triggeredByUserId: null,
+      reason: 'Seeded demo trade (MARKET BUY 100 PETR4).',
     });
 
     await ensureCrmSeedData(tx, alice, bob);
