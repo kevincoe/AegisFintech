@@ -513,7 +513,16 @@ describe('Aegis FinTech — Real PostgreSQL Integration & Concurrency Suite', ()
 
   it('10. Enforces Gate 4 Concentration Escrow Hold (PENDING_COMPLIANCE_APPROVAL) and Supervisory APPROVE / REJECT Settlement', async () => {
     // Beta has ~R$ 46.000 BRL checking + USD/EUR (~R$ 60.000 liquid net worth) and a 15% (1500 bps) concentration cap.
-    // Buying 500 shares of ITUB4 @ R$ 34,80 = R$ 17.400,00 (> 28% concentration) breaches Gate 4!
+    // Price-robust sizing (the dev ticker's random walk drifts prices): derive the
+    // quantity from the LIVE quote so the notional stays ~R$17,500 at any price —
+    // payable against Beta's BRL and ~2.9× the 15% cap, so Gate 4 trips
+    // deterministically. (The original hard-coded 500 shares assumed R$34.80;
+    // that breaks once ITUB4 drifts above ~R$92 against Beta's balance.)
+    const [itub4] = (await db.execute(sql`
+      SELECT current_price_cents FROM assets WHERE symbol = 'ITUB4'
+    `)) as unknown as Array<{ current_price_cents: number | string }>;
+    const holdQuantity = Math.max(1, Math.floor(1_750_000 / Number(itub4!.current_price_cents)));
+
     const holdOrderRes = await app.inject({
       method: 'POST',
       url: '/api/trading/orders',
@@ -525,7 +534,7 @@ describe('Aegis FinTech — Real PostgreSQL Integration & Concurrency Suite', ()
         symbol: 'ITUB4',
         side: 'BUY',
         orderType: 'MARKET',
-        quantity: 500,
+        quantity: holdQuantity,
       },
     });
     expect(holdOrderRes.statusCode).toBe(201);

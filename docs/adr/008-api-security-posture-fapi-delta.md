@@ -104,26 +104,34 @@ counter store):
 sufficient for one instance; production would use the plugin's Redis store
 for multi-replica consistency — the per-route option surface is identical.
 
-### 2. User-controlled bypass of security check — `js/user-controlled-bypass` (alert #9)
+### 2. User-controlled bypass of security check — `js/user-controlled-bypass` (alerts #9, #10)
 
 **Finding:** `POST /api/auth/logout` guarded its sensitive revocation write
 with `if (token)` — a purely user-controlled condition on an unauthenticated
 route. Anyone could POST any token string and drive the blacklist-write path.
 
-**Fix:** the route now carries `preHandler: [requireAuth]` (signature,
-expiry, and revocation status verified before the handler runs) and the
-revocation write is additionally tied to the authenticated principal:
+**Fix — two iterations, because the query flags the *pattern*, not just the
+vulnerability:**
 
-```ts
-if (payload.jti && payload.sub === request.authUser!.id) { … }
-```
+1. *First attempt (alert #9):* added `preHandler: [requireAuth]` plus an
+   ownership check (`payload.sub === request.authUser!.id`). Semantically
+   sound — but the handler still re-extracted the caller's token from the
+   header/cookie and guarded the write with the user-controlled `if (token)`,
+   so the query fired again (alert #10).
+2. *Final fix (alert #10):* the re-extraction is gone entirely.
+   - `requireAuth` stashes the verified session id on `request.authJti`.
+   - Revocability becomes a **mandatory invariant**: `requireAuth` rejects any
+     token without a `jti` claim (401 — the client re-authenticates), so every
+     authenticated session is blacklistable.
+   - The logout handler's revocation write is now **unconditional** — no
+     user-controlled guard wraps the sensitive action, and the jti/user pair
+     cannot diverge because both come from the same verified payload.
 
-A caller can therefore only ever blacklist **their own** session; a presented
-token whose `sub` mismatches the authenticated identity is never written.
 Web-client compatibility is preserved: `requireAuth` accepts both the Bearer
-header and the `aegis_token` HttpOnly cookie, and the SPA sends both.
+header and the `aegis_token` HttpOnly cookie, and the SPA sends both (its
+`.catch(() => {})` swallows the 401 edge on already-expired tokens).
 
 **Tests:** `tests/integration/rate-limit-and-logout-hardening.integration.test.ts`
 proves the caps (429 + `retry-after` after the budget, per-route isolation),
-anonymous/garbage logout rejection (401), and that a logout revokes only the
-caller's own jti while another user's session survives.
+anonymous/garbage/jti-less logout rejection (401), and that a logout revokes
+only the caller's own jti while another user's session survives.

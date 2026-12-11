@@ -11,7 +11,7 @@ import {
   users,
 } from '../../db/schema.js';
 import { AppError } from '../../core/errors.js';
-import { hashPassword, requireAuth, signJwt, verifyJwt, verifyPassword } from '../../core/auth.js';
+import { hashPassword, requireAuth, signJwt, verifyPassword } from '../../core/auth.js';
 import { postLedgerTransaction } from '../../domain/ledger/post-ledger-transaction.js';
 import { getOrCreateSystemAccount } from '../../domain/ledger/system-accounts.js';
 
@@ -272,14 +272,15 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
-  // CodeQL #9 (js/user-controlled-bypass) fix: the revocation write used to be
-  // guarded only by a user-controlled `token` variable on an unauthenticated
-  // route. Now requireAuth above authenticates the caller first, and the
-  // ownership check ties the revocation target to that authenticated principal:
-  // a caller can only ever revoke their OWN session — a presented token whose
-  // `sub` does not match the authenticated user is never written to the list.
-  // CodeQL #7 (js/missing-rate-limiting): even authenticated revocation writes
-  // hit PostgreSQL, so abusive logout floods are capped per IP.
+  // CodeQL #9/#10 (js/user-controlled-bypass) — final fix: this handler no
+  // longer re-extracts or re-parses the caller's token at all. requireAuth
+  // authenticates the request and stashes the verified session id on
+  // request.authJti (revocability is a mandatory invariant — requireAuth
+  // rejects tokens without a `jti`). The revocation write below is therefore
+  // UNCONDITIONAL: no user-controlled guard wraps the sensitive action, and
+  // the jti/user pair cannot diverge because both come from the same verified
+  // payload. CodeQL #7 (js/missing-rate-limiting): authenticated revocation
+  // writes still hit PostgreSQL, so logout floods stay capped per IP.
   app.post(
     '/api/auth/logout',
     {
@@ -287,34 +288,13 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
     },
     async (request, reply) => {
-      // ADR-005 (Phase 1): genuine revocation — blacklist the presented token's
-      // `jti` so a copied/stolen token cannot be replayed until its natural
-      // expiry. requireAuth already verified this token's signature, expiry, and
-      // revocation status; the try/catch below is defense-in-depth only.
-      const authHeader = request.headers.authorization;
-      let token: string | undefined;
-
-      if (authHeader?.startsWith('Bearer ')) {
-        token = authHeader.slice(7).trim();
-      } else if (request.cookies?.aegis_token) {
-        token = request.cookies.aegis_token;
-      }
-
-      if (token) {
-        try {
-          const payload = verifyJwt(token);
-          // Ownership check: revoke only the caller's own jti, never another
-          // principal's session (the authenticated-vs-presented identity match).
-          if (payload.jti && payload.sub === request.authUser!.id) {
-            await db
-              .insert(revokedJtis)
-              .values({ jti: payload.jti, userId: payload.sub })
-              .onConflictDoNothing();
-          }
-        } catch {
-          // Unreachable after requireAuth in normal flow — the cookie is still cleared.
-        }
-      }
+      // ADR-005 (Phase 1): genuine revocation — blacklist the session
+      // requireAuth just authenticated, so a copied/stolen token cannot be
+      // replayed until its natural expiry.
+      await db
+        .insert(revokedJtis)
+        .values({ jti: request.authJti!, userId: request.authUser!.id })
+        .onConflictDoNothing();
 
       reply.clearCookie('aegis_token', { path: '/' });
       return { ok: true };

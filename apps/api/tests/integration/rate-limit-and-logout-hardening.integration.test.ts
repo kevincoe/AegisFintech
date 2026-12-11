@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { buildApp } from '../../src/app.js';
+import { env } from '../../src/config/env.js';
 import { queryClient } from '../../src/db/index.js';
 import { seedDatabase } from '../../src/db/seed.js';
 
@@ -211,6 +212,48 @@ describe('Aegis FinTech — Rate Limiting & Logout Hardening (CodeQL #7/#8/#9)',
         headers: { authorization: `Bearer ${aliceToken}` },
       });
       expect(aliceAfter.statusCode).toBe(200);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('6. revocability is a mandatory invariant: a signed token WITHOUT jti is rejected (401)', async () => {
+    const app = await buildApp({ logger: false });
+    await app.ready();
+    try {
+      // Hand-craft a validly-signed HS256 token lacking the `jti` claim — the
+      // legacy shape. requireAuth must reject it: a session that cannot be
+      // blacklisted is not an acceptable authenticated session (ADR-005 +
+      // CodeQL #10 remediation).
+      const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+      const now = Math.floor(Date.now() / 1000);
+      const payload = Buffer.from(
+        JSON.stringify({
+          sub: 'legacy-user-id',
+          email: 'legacy@aegis.bank',
+          name: 'Legacy Session',
+          iat: now,
+          exp: now + 3600,
+        })
+      ).toString('base64url');
+      const signature = createHmac('sha256', env.JWT_SECRET)
+        .update(`${header}.${payload}`)
+        .digest('base64url');
+      const legacyToken = `${header}.${payload}.${signature}`;
+
+      const me = await app.inject({
+        method: 'GET',
+        url: '/api/auth/me',
+        headers: { authorization: `Bearer ${legacyToken}` },
+      });
+      expect(me.statusCode).toBe(401);
+
+      const logout = await app.inject({
+        method: 'POST',
+        url: '/api/auth/logout',
+        headers: { authorization: `Bearer ${legacyToken}` },
+      });
+      expect(logout.statusCode).toBe(401);
     } finally {
       await app.close();
     }

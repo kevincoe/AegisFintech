@@ -114,6 +114,18 @@ describe('Aegis FinTech — ADR-007 Order Lifecycle & Fee Attribution', () => {
   });
 
   it('1. Gate 4 hold gets a finite deadline; the sweeper cancels expired holds and releases escrow', async () => {
+    // Price-robust sizing: the dev ticker's random walk moves ITUB4, and a
+    // hard-coded share count eventually becomes unaffordable against the
+    // R$25,000 welcome balance (422 before the compliance gate ever runs).
+    // Derive the quantity from the LIVE quote so the notional stays ~R$12,500
+    // at any price: affordable (≤ R$25,000) and ~3.3× the conservative 15%
+    // concentration cap, so Gate 4 trips deterministically.
+    const [asset] = (await db.execute(sql`
+      SELECT current_price_cents FROM assets WHERE symbol = 'ITUB4'
+    `)) as unknown as Array<{ current_price_cents: number | string }>;
+    const priceCents = Number(asset!.current_price_cents);
+    const quantity = Math.max(1, Math.floor(1_250_000 / priceCents));
+
     const holdRes = await app.inject({
       method: 'POST',
       url: '/api/trading/orders',
@@ -121,7 +133,7 @@ describe('Aegis FinTech — ADR-007 Order Lifecycle & Fee Attribution', () => {
         authorization: `Bearer ${holdToken}`,
         'idempotency-key': `lifecycle-hold-${rand}`,
       },
-      payload: { symbol: 'ITUB4', side: 'BUY', orderType: 'MARKET', quantity: 500 },
+      payload: { symbol: 'ITUB4', side: 'BUY', orderType: 'MARKET', quantity },
     });
     expect(holdRes.statusCode).toBe(201);
     const heldOrder = holdRes.json().order;
@@ -228,12 +240,16 @@ describe('Aegis FinTech — ADR-007 Order Lifecycle & Fee Attribution', () => {
   });
 
   it('3. Fee revenue is attributed to the explicit revenue account (3-leg postings)', async () => {
-    const priceCents = 34200; // IVVB11 — untouched by parallel suites
+    // Keep the quote sane (10 shares must stay affordable against the welcome
+    // balance), but NEVER assert against the pinned price: the dev ticker's
+    // 2.5s random walk can overwrite the pin between this set-price call and
+    // the fill. All economics below are derived from the order responses
+    // themselves — the fee-attribution invariant is price-agnostic.
     await app.inject({
       method: 'POST',
       url: '/api/market/set-price',
       headers: { authorization: `Bearer ${traderToken}` },
-      payload: { symbol: 'IVVB11', priceCents },
+      payload: { symbol: 'IVVB11', priceCents: 34200 },
     });
 
     const balanceBefore = await brlBalance(traderToken);
@@ -250,9 +266,8 @@ describe('Aegis FinTech — ADR-007 Order Lifecycle & Fee Attribution', () => {
     expect(buyRes.statusCode).toBe(201);
     const buyOrder = buyRes.json().order;
     expect(buyOrder.status).toBe('FILLED');
-    const buyGross = 10 * priceCents;
+    const buyGross = buyOrder.totalGrossCents as number;
     const buyFee = calculateBrokerageFee(buyGross);
-    expect(buyOrder.totalGrossCents).toBe(buyGross);
     expect(buyOrder.feeCents).toBe(buyFee);
 
     const sellRes = await app.inject({
@@ -267,11 +282,15 @@ describe('Aegis FinTech — ADR-007 Order Lifecycle & Fee Attribution', () => {
     expect(sellRes.statusCode).toBe(201);
     const sellOrder = sellRes.json().order;
     expect(sellOrder.status).toBe('FILLED');
-    const sellFee = calculateBrokerageFee(buyGross);
+    const sellGross = sellOrder.totalGrossCents as number;
+    const sellFee = calculateBrokerageFee(sellGross);
+    expect(sellOrder.feeCents).toBe(sellFee);
 
-    // User economics: -gross-fee on buy, +gross-fee on sell => net -(fee1 + fee2)
+    // User economics: -gross1-fee1 on the buy, +gross2-fee2 on the sell =>
+    // net (gross2 - gross1) - (fee1 + fee2). The two fills need NOT share a
+    // price (the ticker can move between them) — the FEES are the invariant.
     const balanceAfter = await brlBalance(traderToken);
-    expect(balanceAfter).toBe(balanceBefore - buyFee - sellFee);
+    expect(balanceAfter).toBe(balanceBefore + (sellGross - buyGross) - buyFee - sellFee);
 
     // Ledger evidence: both transactions carry an explicit CREDIT leg to the
     // revenue account summing to exactly the fees charged (3-leg postings).

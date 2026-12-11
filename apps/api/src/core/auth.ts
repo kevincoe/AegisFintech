@@ -89,6 +89,12 @@ declare module 'fastify' {
       email: string;
       name: string;
     };
+    /**
+     * Verified session id (jti) stashed by requireAuth. Handlers that need to
+     * act on "the session the caller is authenticated with" (logout) read this
+     * instead of re-extracting the token from user-controlled input.
+     */
+    authJti?: string;
   }
 }
 
@@ -111,18 +117,24 @@ export async function requireAuth(request: FastifyRequest, _reply: FastifyReply)
 
   const payload = verifyJwt(token);
 
-  // ADR-005 (Phase 1): logout must genuinely invalidate the presented token.
-  // Legacy tokens without a `jti` claim predate the revocation list and skip the check.
-  if (payload.jti) {
-    const [revoked] = await db
-      .select({ jti: revokedJtis.jti })
-      .from(revokedJtis)
-      .where(eq(revokedJtis.jti, payload.jti))
-      .limit(1);
+  // ADR-005 (Phase 1) + revocability invariant: every session token MUST carry
+  // a `jti` so logout can genuinely blacklist it. A token without one cannot be
+  // revoked — reject it outright (the client re-authenticates and receives a
+  // revocable token). This makes "every authenticated session is blacklistable"
+  // an enforced invariant, and lets downstream handlers (logout) trust
+  // request.authJti as the framework-verified session id.
+  if (!payload.jti) {
+    throw new AppError('UNAUTHORIZED', 'This token is not revocable. Please log in again.', 401);
+  }
 
-    if (revoked) {
-      throw new AppError('UNAUTHORIZED', 'This session has been revoked. Please log in again.', 401);
-    }
+  const [revoked] = await db
+    .select({ jti: revokedJtis.jti })
+    .from(revokedJtis)
+    .where(eq(revokedJtis.jti, payload.jti))
+    .limit(1);
+
+  if (revoked) {
+    throw new AppError('UNAUTHORIZED', 'This session has been revoked. Please log in again.', 401);
   }
 
   request.authUser = {
@@ -130,4 +142,5 @@ export async function requireAuth(request: FastifyRequest, _reply: FastifyReply)
     email: payload.email,
     name: payload.name,
   };
+  request.authJti = payload.jti;
 }
