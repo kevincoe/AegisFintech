@@ -1,5 +1,9 @@
 # ADR-007: Guarded Order State Machine, Finite Compliance Holds & Explicit Fee Attribution
 
+> **Historical record** — written during the study-case era. Framing superseded
+> by [ADR-010](./010-platform-direction.md); the technical decisions herein remain
+> valid unless explicitly replaced by a later production ADR.
+
 ## Status
 
 Accepted (Phase 3 — SOTA Hardening)
