@@ -18,12 +18,23 @@ export async function ensureSchema(): Promise<void> {
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       name VARCHAR(120) NOT NULL,
       email VARCHAR(160) NOT NULL,
-      document_number VARCHAR(20) NOT NULL,
-      password_hash TEXT NOT NULL,
+      -- ADR-011: nullable — OIDC-provisioned users arrive without a document
+      -- number or local password (the IdP owns credentials; the document
+      -- number is collected via onboarding/complete — Phase 2 KYC).
+      document_number VARCHAR(20),
+      password_hash TEXT,
+      -- ADR-011: IdP subject (Keycloak sub) — unique when set.
+      external_id VARCHAR(64),
+      -- ADR-011: legacy staff role (NULL = customer); OIDC identities carry
+      -- roles in realm_access instead.
+      role VARCHAR(20),
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     CREATE UNIQUE INDEX IF NOT EXISTS users_email_idx ON users (email);
     CREATE UNIQUE INDEX IF NOT EXISTS users_document_idx ON users (document_number);
+    -- users_external_id_idx is created in the ADR-011 migration block BELOW:
+    -- on an existing database the CREATE TABLE above is skipped, and the
+    -- column only exists after the ALTER — the index must follow the column.
 
     CREATE TABLE IF NOT EXISTS accounts (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -568,6 +579,26 @@ CREATE TRIGGER ledger_entries_no_delete BEFORE DELETE ON ledger_entries
     ALTER TABLE ledger_transactions ADD COLUMN IF NOT EXISTS seq_no BIGINT NOT NULL DEFAULT 0;
     ALTER TABLE ledger_transactions ADD COLUMN IF NOT EXISTS prev_hash VARCHAR(64);
     ALTER TABLE ledger_transactions ADD COLUMN IF NOT EXISTS record_hash VARCHAR(64);
+  `);
+
+  // ==========================================================================
+  // ADR-011 — OIDC Identity (Keycloak Strangler Migration)
+  //
+  // users grows two columns and two relaxations, idempotently:
+  //   external_id — the IdP subject (Keycloak `sub`), the stable link between
+  //                 the OIDC identity and the bank profile (unique when set)
+  //   role        — legacy staff role (NULL = customer); OIDC identities carry
+  //                 roles in realm_access instead
+  //   document_number / password_hash become NULLABLE: OIDC-provisioned users
+  //                 arrive without them. Legacy rows keep their values; the
+  //                 NOT NULL relaxation is a no-op for them.
+  // ==========================================================================
+  await tx.execute(sql`
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS external_id VARCHAR(64);
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS role VARCHAR(20);
+    ALTER TABLE users ALTER COLUMN document_number DROP NOT NULL;
+    ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS users_external_id_idx ON users (external_id);
   `);
   });
 }

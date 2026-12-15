@@ -16,6 +16,9 @@ export default defineConfig({
       // Empty = in-process rate-limit store: tests stay hermetic regardless
       // of the developer's .env (loadDotEnvIfNeeded never overrides a defined key).
       REDIS_URL: '',
+      // Empty/unset = legacy-only auth mode: the OIDC/JWKS path stays dormant
+      // so the suite never needs a running Keycloak (ADR-011 strangler).
+      KEYCLOAK_URL: '',
     },
   },
 });

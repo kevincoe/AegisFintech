@@ -4,8 +4,9 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { eq } from 'drizzle-orm';
 import { env } from '../config/env.js';
 import { db } from '../db/index.js';
-import { revokedJtis } from '../db/schema.js';
+import { revokedJtis, users } from '../db/schema.js';
 import { AppError } from './errors.js';
+import { provisionOidcUser, verifyOidcToken } from './identity.js';
 
 const scryptAsync = promisify(scrypt);
 
@@ -88,33 +89,101 @@ declare module 'fastify' {
       id: string;
       email: string;
       name: string;
+      /**
+       * ADR-011: authorized roles. OIDC identities carry realm roles from
+       * `realm_access.roles`; legacy identities carry the staff `role` from
+       * the users table (empty for plain customers).
+       */
+      roles: string[];
     };
     /**
-     * Verified session id (jti) stashed by requireAuth. Handlers that need to
-     * act on "the session the caller is authenticated with" (logout) read this
-     * instead of re-extracting the token from user-controlled input.
+     * Verified session id (jti) stashed by requireAuth — LEGACY path only
+     * (OIDC revocation is the IdP's job). Handlers that need to act on "the
+     * session the caller is authenticated with" (logout) read this instead of
+     * re-extracting the token from user-controlled input.
      */
     authJti?: string;
   }
 }
 
 /**
- * Fastify preHandler hook that authenticates via Bearer header or `aegis_token` HttpOnly cookie.
+ * Extracts the bearer token from the Authorization header or the legacy
+ * `aegis_token` HttpOnly cookie.
+ */
+function extractToken(request: FastifyRequest): string | undefined {
+  const authHeader = request.headers.authorization;
+  if (authHeader?.startsWith('Bearer ')) {
+    return authHeader.slice(7).trim();
+  }
+  if (request.cookies?.aegis_token) {
+    return request.cookies.aegis_token;
+  }
+  return undefined;
+}
+
+/**
+ * Reads the `alg` from a JWT JOSE header WITHOUT verifying anything — used
+ * ONLY to route the token to the correct verification path (ADR-011 dual-
+ * accept). Routing on an unverified header is safe because BOTH paths fully
+ * verify before any claim is trusted, and they share no secret: an HS256-
+ * signed token can only reach the legacy HMAC path (which requires
+ * JWT_SECRET), an RS256 token can only reach JWKS verification (which
+ * requires the IdP's public keys). Alg-confusion is structurally impossible.
+ */
+function peekTokenAlg(token: string): string | null {
+  const headerPart = token.split('.')[0];
+  if (!headerPart) return null;
+  try {
+    const header = JSON.parse(Buffer.from(headerPart, 'base64url').toString('utf-8')) as {
+      alg?: unknown;
+    };
+    return typeof header.alg === 'string' ? header.alg : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fastify preHandler hook that authenticates via Bearer header or `aegis_token`
+ * HttpOnly cookie. ADR-011 (strangler): DUAL-ACCEPT — HS256 tokens verify
+ * through the legacy path (HMAC + jti blocklist); any other alg verifies as an
+ * OIDC access token against the IdP's JWKS (core/identity.ts) with JIT bank-
+ * profile provisioning. The legacy path is retired in the final Phase 1c
+ * commit; until then both are first-class.
  */
 export async function requireAuth(request: FastifyRequest, _reply: FastifyReply): Promise<void> {
-  const authHeader = request.headers.authorization;
-  let token: string | undefined;
-
-  if (authHeader?.startsWith('Bearer ')) {
-    token = authHeader.slice(7).trim();
-  } else if (request.cookies?.aegis_token) {
-    token = request.cookies.aegis_token;
-  }
+  const token = extractToken(request);
 
   if (!token) {
     throw new AppError('UNAUTHORIZED', 'Authentication required. Please log in.', 401);
   }
 
+  if (peekTokenAlg(token) === 'HS256') {
+    await requireLegacyAuth(request, token);
+    return;
+  }
+
+  // Non-HS256: OIDC access token — JWKS verification + JIT provisioning.
+  // When KEYCLOAK_URL is unconfigured (hermetic tests), verifyOidcToken
+  // rejects; the suite only ever presents legacy tokens.
+  const claims = await verifyOidcToken(token);
+  const profile = await provisionOidcUser(claims);
+
+  request.authUser = {
+    id: profile.id,
+    email: profile.email,
+    name: profile.name,
+    roles: claims.roles,
+  };
+  // No authJti on this path: OIDC session revocation is the IdP's job
+  // (end-session / token lifetime) — the legacy jti blocklist does not apply.
+}
+
+/**
+ * Legacy HS256 verification path (ADR-005 revocability invariant + ADR-011
+ * strangler window). Retired wholesale in the final Phase 1c commit.
+ */
+async function requireLegacyAuth(request: FastifyRequest, token: string): Promise<void> {
   const payload = verifyJwt(token);
 
   // ADR-005 (Phase 1) + revocability invariant: every session token MUST carry
@@ -137,10 +206,39 @@ export async function requireAuth(request: FastifyRequest, _reply: FastifyReply)
     throw new AppError('UNAUTHORIZED', 'This session has been revoked. Please log in again.', 401);
   }
 
+  // Legacy staff role: read from the users table PER REQUEST so role changes
+  // take effect immediately (the token is a 7-day artifact; roles are live
+  // state). Temporary during the strangler window — the OIDC path carries
+  // roles in realm_access, and this lookup dies with the legacy path.
+  const [row] = await db
+    .select({ role: users.role })
+    .from(users)
+    .where(eq(users.id, payload.sub))
+    .limit(1);
+
   request.authUser = {
     id: payload.sub,
     email: payload.email,
     name: payload.name,
+    roles: row?.role ? [row.role] : [],
   };
   request.authJti = payload.jti;
+}
+
+/**
+ * ADR-011 — role gate factory for privileged surfaces (AGENTS.md Zone 1).
+ * Must run AFTER requireAuth in the preHandler chain. Ops/compliance/admin
+ * routes require a staff role; plain customers carry none.
+ */
+export function requireRole(...requiredRoles: string[]) {
+  return async (request: FastifyRequest, _reply: FastifyReply): Promise<void> => {
+    const user = request.authUser;
+    if (!user) {
+      // Defensive: requireAuth must precede this in the chain.
+      throw new AppError('UNAUTHORIZED', 'Authentication required.', 401);
+    }
+    if (!requiredRoles.some((role) => user.roles.includes(role))) {
+      throw new AppError('FORBIDDEN', 'This action requires elevated privileges.', 403);
+    }
+  };
 }

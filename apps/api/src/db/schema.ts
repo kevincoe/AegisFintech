@@ -22,13 +22,26 @@ export const users = pgTable(
     id: uuid('id').defaultRandom().primaryKey(),
     name: varchar('name', { length: 120 }).notNull(),
     email: varchar('email', { length: 160 }).notNull(),
-    documentNumber: varchar('document_number', { length: 20 }).notNull(),
-    passwordHash: text('password_hash').notNull(),
+    // ADR-011 (strangler): OIDC-provisioned users arrive WITHOUT a document
+    // number or local password — the IdP owns credentials, and the document
+    // number is collected later via the onboarding/complete endpoint (Phase 2
+    // KYC). Legacy users still carry both.
+    documentNumber: varchar('document_number', { length: 20 }),
+    passwordHash: text('password_hash'),
+    // ADR-011: the IdP subject (Keycloak `sub`) — the stable link between the
+    // OIDC identity and the bank profile. Unique when set (NULLs don't
+    // collide in Postgres unique indexes).
+    externalId: varchar('external_id', { length: 64 }),
+    // Legacy staff role (NULL = customer). OIDC identities carry roles in the
+    // token's realm_access instead. The legacy auth path reads this per
+    // request so role changes take effect immediately (no stale 7-day JWTs).
+    role: varchar('role', { length: 20 }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     uniqueIndex('users_email_idx').on(table.email),
     uniqueIndex('users_document_idx').on(table.documentNumber),
+    uniqueIndex('users_external_id_idx').on(table.externalId),
   ]
 );
 

@@ -1,9 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { createHmac, randomBytes } from 'node:crypto';
+import { eq } from 'drizzle-orm';
 import { buildApp } from '../../src/app.js';
 import { env } from '../../src/config/env.js';
-import { queryClient } from '../../src/db/index.js';
+import { db, queryClient } from '../../src/db/index.js';
+import { users } from '../../src/db/schema.js';
 
 /**
  * CodeQL alert remediation (PR #2):
@@ -75,6 +77,9 @@ describe('Aegis FinTech — Rate Limiting & Logout Hardening (CodeQL #7/#8/#9)',
       });
       expect(reg.statusCode).toBe(201);
       const token = reg.json().token as string;
+      // ADR-011: the ops surface is role-gated — promote this fixture user to
+      // the staff ops role (the legacy auth path reads users.role per request).
+      await db.update(users).set({ role: 'ops' }).where(eq(users.id, reg.json().user.id));
 
       let firstValid: unknown;
       for (let i = 0; i < 10; i++) {

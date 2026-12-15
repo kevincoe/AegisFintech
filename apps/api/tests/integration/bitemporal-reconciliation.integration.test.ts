@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { buildApp } from '../../src/app.js';
 import { db, queryClient } from '../../src/db/index.js';
-import { accounts } from '../../src/db/schema.js';
+import { accounts, users } from '../../src/db/schema.js';
 import { postLedgerTransaction } from '../../src/domain/ledger/post-ledger-transaction.js';
 import { balanceAsOf } from '../../src/domain/ledger/balance-as-of.js';
 import { runReconciliation } from '../../src/domain/reconciliation/reconcile.js';
@@ -45,6 +45,9 @@ describe('Aegis FinTech — ADR-006 Bitemporal Ledger & Reconciliation', () => {
     expect(res.statusCode).toBe(201);
     token = res.json().token;
     userId = res.json().user.id;
+    // ADR-011: the ops surface is role-gated — promote this fixture user to
+    // the staff ops role (the legacy auth path reads users.role per request).
+    await db.update(users).set({ role: 'ops' }).where(eq(users.id, userId));
 
     const [userBrl] = await db
       .select()

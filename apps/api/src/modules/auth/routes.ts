@@ -1,201 +1,11 @@
 import type { FastifyInstance } from 'fastify';
-import { randomInt } from 'node:crypto';
 import { eq, asc } from 'drizzle-orm';
 import { LoginInputSchema, RegisterInputSchema } from '@aegis/shared';
-import { db, type DbTransaction } from '../../db/index.js';
-import {
-  accounts,
-  financialAccountRoles,
-  kycProfiles,
-  revokedJtis,
-  suitabilityProfiles,
-  users,
-} from '../../db/schema.js';
+import { db } from '../../db/index.js';
+import { accounts, revokedJtis, users } from '../../db/schema.js';
 import { AppError } from '../../core/errors.js';
-import { hashPassword, requireAuth, signJwt, verifyPassword } from '../../core/auth.js';
-import { postLedgerTransaction } from '../../domain/ledger/post-ledger-transaction.js';
-import { getOrCreateSystemAccount } from '../../domain/ledger/system-accounts.js';
-
-/**
- * Provisions a new user along with their multi-currency checking accounts (BRL, USD, EUR)
- * and credits an initial welcome capital from the System Treasury so they can immediately
- * practice transfers, FX conversions, savings, and stock trading.
- */
-export async function createUserWithAccounts(
-  tx: DbTransaction,
-  input: {
-    name: string;
-    email: string;
-    documentNumber: string;
-    password: string;
-    accountPrefix?: string;
-    welcomeBrlCents?: number;
-    welcomeUsdCents?: number;
-    welcomeEurCents?: number;
-  }
-) {
-  const existingEmail = await tx
-    .select({ id: users.id })
-    .from(users)
-    .where(eq(users.email, input.email))
-    .limit(1);
-
-  if (existingEmail.length > 0) {
-    throw new AppError('CONFLICT', 'An account with this email already exists.', 409);
-  }
-
-  const existingDoc = await tx
-    .select({ id: users.id })
-    .from(users)
-    .where(eq(users.documentNumber, input.documentNumber))
-    .limit(1);
-
-  if (existingDoc.length > 0) {
-    throw new AppError('CONFLICT', 'An account with this document number already exists.', 409);
-  }
-
-  const passwordHash = await hashPassword(input.password);
-
-  const [user] = await tx
-    .insert(users)
-    .values({
-      name: input.name,
-      email: input.email,
-      documentNumber: input.documentNumber,
-      passwordHash,
-    })
-    .returning();
-
-  if (!user) {
-    throw new AppError('INTERNAL_ERROR', 'Failed to create user', 500);
-  }
-
-  // CodeQL js/insecure-randomness: account identifiers must not come from a
-  // predictable PRNG. crypto.randomInt is Node's CSPRNG (native, zero new
-  // dependencies). Distribution and format unchanged: XXXX-X.
-  const prefix =
-    input.accountPrefix ?? `${randomInt(1000, 10000)}-${randomInt(1, 10)}`;
-
-  const createdAccounts = await tx
-    .insert(accounts)
-    .values([
-      {
-        userId: user.id,
-        accountNumber: prefix,
-        currency: 'BRL',
-        accountType: 'CHECKING',
-        label: `${user.name} Checking (BRL)`,
-        balanceCents: 0,
-        lockedBalanceCents: 0,
-      },
-      {
-        userId: user.id,
-        accountNumber: prefix,
-        currency: 'USD',
-        accountType: 'CHECKING',
-        label: `${user.name} Global Account (USD)`,
-        balanceCents: 0,
-        lockedBalanceCents: 0,
-      },
-      {
-        userId: user.id,
-        accountNumber: prefix,
-        currency: 'EUR',
-        accountType: 'CHECKING',
-        label: `${user.name} Global Account (EUR)`,
-        balanceCents: 0,
-        lockedBalanceCents: 0,
-      },
-    ])
-    .returning();
-
-  const brlAcc = createdAccounts.find((a) => a.currency === 'BRL')!;
-  const usdAcc = createdAccounts.find((a) => a.currency === 'USD')!;
-  const eurAcc = createdAccounts.find((a) => a.currency === 'EUR')!;
-
-  const welcomeBrl = input.welcomeBrlCents ?? 2_500_000; // R$ 25.000,00
-  const welcomeUsd = input.welcomeUsdCents ?? 200_000; // US$ 2,000.00
-  const welcomeEur = input.welcomeEurCents ?? 50_000; // € 500,00
-
-  const postings = [];
-
-  if (welcomeBrl > 0) {
-    const sysBrl = await getOrCreateSystemAccount(tx, 'SYS-TREASURY', 'BRL');
-    postings.push(
-      { accountId: sysBrl.id, direction: 'DEBIT' as const, amountCents: welcomeBrl, currency: 'BRL' as const },
-      { accountId: brlAcc.id, direction: 'CREDIT' as const, amountCents: welcomeBrl, currency: 'BRL' as const }
-    );
-  }
-
-  if (welcomeUsd > 0) {
-    const sysUsd = await getOrCreateSystemAccount(tx, 'SYS-TREASURY', 'USD');
-    postings.push(
-      { accountId: sysUsd.id, direction: 'DEBIT' as const, amountCents: welcomeUsd, currency: 'USD' as const },
-      { accountId: usdAcc.id, direction: 'CREDIT' as const, amountCents: welcomeUsd, currency: 'USD' as const }
-    );
-  }
-
-  if (welcomeEur > 0) {
-    const sysEur = await getOrCreateSystemAccount(tx, 'SYS-TREASURY', 'EUR');
-    postings.push(
-      { accountId: sysEur.id, direction: 'DEBIT' as const, amountCents: welcomeEur, currency: 'EUR' as const },
-      { accountId: eurAcc.id, direction: 'CREDIT' as const, amountCents: welcomeEur, currency: 'EUR' as const }
-    );
-  }
-
-  if (postings.length > 0) {
-    await postLedgerTransaction(tx, {
-      category: 'WELCOME_BONUS',
-      description: 'Welcome Onboarding Capital Provisioning',
-      postings,
-      metadata: { onboardingUserId: user.id },
-    });
-  }
-
-  // Provision default Salesforce FSC Party & Compliance records (KYC Tier 2 + Balanced Growth Suitability + Account Roles)
-  const oneYearFromNow = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
-
-  await tx
-    .insert(kycProfiles)
-    .values({
-      userId: user.id,
-      tier: 'TIER_2_STANDARD',
-      status: 'VERIFIED',
-      isPep: false,
-      dailyTransferLimitCents: 5_000_000, // R$ 50.000,00 daily cap
-      nextReviewDueAt: oneYearFromNow,
-    })
-    .onConflictDoNothing({ target: kycProfiles.userId });
-
-  await tx.insert(suitabilityProfiles).values({
-    userId: user.id,
-    riskTier: 'BALANCED_GROWTH',
-    score: 68,
-    horizonMonths: 36,
-    maxStockConcentrationBps: 2500, // 25.00% max single-stock concentration
-    maxSingleTradeCents: 1_500_000, // R$ 15.000,00
-    questionnaireAnswers: {
-      investmentObjective: 'BALANCED_GROWTH',
-      horizonMonths: 36,
-      liquidityNeed: 'MEDIUM_6_TO_12M',
-      experienceLevel: 'EQUITIES_AND_ETFS',
-      maxDrawdownTolerancePct: 20,
-    },
-    expiresAt: oneYearFromNow,
-  });
-
-  await tx.insert(financialAccountRoles).values(
-    createdAccounts.map((acc) => ({
-      accountId: acc.id,
-      userId: user.id,
-      roleType: 'PRIMARY_OWNER',
-      canTrade: true,
-      canWithdraw: true,
-    }))
-  );
-
-  return { user, accountNumber: prefix };
-}
+import { requireAuth, signJwt, verifyPassword } from '../../core/auth.js';
+import { createUserWithAccounts } from '../../domain/onboarding/provision-user.js';
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
   // CodeQL js/missing-rate-limiting: registration is an expensive, unauthenticated
@@ -245,7 +55,9 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       .where(eq(users.email, body.email))
       .limit(1);
 
-    if (!user || !(await verifyPassword(body.password, user.passwordHash))) {
+    // ADR-011: OIDC-provisioned users have no local password (the IdP owns
+    // credentials) — the legacy credential check must fail closed for them.
+    if (!user || !user.passwordHash || !(await verifyPassword(body.password, user.passwordHash))) {
       throw new AppError('UNAUTHORIZED', 'Invalid email or password.', 401);
     }
 
@@ -293,11 +105,15 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     async (request, reply) => {
       // ADR-005 (Phase 1): genuine revocation — blacklist the session
       // requireAuth just authenticated, so a copied/stolen token cannot be
-      // replayed until its natural expiry.
-      await db
-        .insert(revokedJtis)
-        .values({ jti: request.authJti!, userId: request.authUser!.id })
-        .onConflictDoNothing();
+      // replayed until its natural expiry. ADR-011: OIDC sessions carry no
+      // legacy jti (revocation is the IdP's job — end-session/token lifetime);
+      // the blocklist write is therefore conditional on the legacy path.
+      if (request.authJti) {
+        await db
+          .insert(revokedJtis)
+          .values({ jti: request.authJti, userId: request.authUser!.id })
+          .onConflictDoNothing();
+      }
 
       reply.clearCookie('aegis_token', { path: '/' });
       return { ok: true };

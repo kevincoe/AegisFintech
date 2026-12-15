@@ -17,6 +17,9 @@ process.env.JWT_SECRET ??= 'aegis-integration-test-only-secret-not-used-in-produ
 process.env.SEED_DEMO_DATA ??= 'true';
 // Hermetic rate limiting: empty REDIS_URL = in-process limiter store.
 process.env.REDIS_URL ??= '';
+// Hermetic auth: empty KEYCLOAK_URL = legacy-only mode (no JWKS fetches,
+// no Keycloak dependency — ADR-011 strangler keeps the suite hermetic).
+process.env.KEYCLOAK_URL ??= '';
 
 export async function setup(): Promise<void> {
   const { seedDatabase } = await import('../src/db/seed.js');

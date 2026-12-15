@@ -18,7 +18,7 @@ import {
   tradeOrders,
   users,
 } from './schema.js';
-import { createUserWithAccounts } from '../modules/auth/routes.js';
+import { createUserWithAccounts } from '../domain/onboarding/provision-user.js';
 import { ensureDefaultAssets } from '../modules/market/engine.js';
 import { getOrCreateSystemAccount } from '../domain/ledger/system-accounts.js';
 import { postLedgerTransaction } from '../domain/ledger/post-ledger-transaction.js';
@@ -295,6 +295,11 @@ async function seedDemoCustomers(): Promise<void> {
       .limit(1);
 
     if (existingAlice) {
+      // ADR-011: the ops surface is role-gated — the fixture "advisor" carries
+      // the staff ops role (the legacy auth path reads users.role per request).
+      // Idempotent on every seed run.
+      await tx.update(users).set({ role: 'ops' }).where(eq(users.id, existingAlice.id));
+
       const [existingBob] = await tx
         .select()
         .from(users)
@@ -317,6 +322,10 @@ async function seedDemoCustomers(): Promise<void> {
       welcomeUsdCents: 350_000, // US$ 3,500.00
       welcomeEurCents: 120_000, // € 1.200,00
     });
+
+    // ADR-011: fixture advisor carries the staff ops role (ops surface is
+    // role-gated; legacy tokens read the users.role column per request).
+    await tx.update(users).set({ role: 'ops' }).where(eq(users.id, alice.id));
 
     // 5. Create demo fixture customer 2: Bob Santos (counterparty fixture)
     const { user: bob } = await createUserWithAccounts(tx, {
