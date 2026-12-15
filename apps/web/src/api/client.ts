@@ -20,21 +20,7 @@ export interface LedgerReceiptData {
   entries: LedgerEntryItem[];
 }
 
-export interface XRayEventLog {
-  id: string;
-  timestamp: string;
-  endpoint: string;
-  statusCode: number;
-  idempotencyKey?: string;
-  replayed?: boolean;
-  requestPayload?: unknown;
-  ledgerReceipt?: LedgerReceiptData | null;
-  errorMessage?: string;
-}
-
 let authToken: string | null = localStorage.getItem('aegis_auth_token');
-let xrayLogs: XRayEventLog[] = [];
-const xraySubscribers = new Set<() => void>();
 
 export function setAuthToken(token: string | null): void {
   authToken = token;
@@ -47,29 +33,6 @@ export function setAuthToken(token: string | null): void {
 
 export function getAuthToken(): string | null {
   return authToken;
-}
-
-export function getXRayLogs(): XRayEventLog[] {
-  return xrayLogs;
-}
-
-export function recordXRayLog(entry: Omit<XRayEventLog, 'id' | 'timestamp'>): void {
-  const fullEntry: XRayEventLog = {
-    ...entry,
-    id: crypto.randomUUID(),
-    timestamp: new Date().toLocaleTimeString(),
-  };
-  xrayLogs = [fullEntry, ...xrayLogs].slice(0, 25);
-  for (const sub of xraySubscribers) {
-    sub();
-  }
-}
-
-export function subscribeXRayLogs(cb: () => void): () => void {
-  xraySubscribers.add(cb);
-  return () => {
-    xraySubscribers.delete(cb);
-  };
 }
 
 export function generateIdempotencyKey(prefix = 'ui'): string {
@@ -105,18 +68,6 @@ export async function apiRequest<T>(
   });
 
   const data = await response.json().catch(() => ({}));
-
-  if (method !== 'GET') {
-    recordXRayLog({
-      endpoint: `${method} ${path}`,
-      statusCode: response.status,
-      idempotencyKey: options?.idempotencyKey ?? data?.idempotency?.key,
-      replayed: data?.idempotency?.replayed,
-      requestPayload: options?.body,
-      ledgerReceipt: data?.ledgerReceipt ?? null,
-      errorMessage: !response.ok ? data?.error?.message ?? 'Request failed' : undefined,
-    });
-  }
 
   if (!response.ok) {
     const err = new Error(data?.error?.message ?? `HTTP Error ${response.status}`) as Error & {

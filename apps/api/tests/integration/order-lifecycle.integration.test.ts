@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { buildApp } from '../../src/app.js';
 import { db, queryClient } from '../../src/db/index.js';
-import { seedDatabase } from '../../src/db/seed.js';
+import { setPriceDeterministically } from '../helpers/market.js';
 import { accounts, complianceOverrides, tradeOrders } from '../../src/db/schema.js';
 import { calculateBrokerageFee } from '../../src/domain/money/financial-math.js';
 import { sweepExpiredComplianceHolds } from '../../src/modules/trading/hold-expiry.js';
@@ -60,7 +60,6 @@ describe('Aegis FinTech — ADR-007 Order Lifecycle & Fee Attribution', () => {
   }
 
   beforeAll(async () => {
-    await seedDatabase();
     app = await buildApp({ logger: false });
     await app.ready();
 
@@ -188,13 +187,9 @@ describe('Aegis FinTech — ADR-007 Order Lifecycle & Fee Attribution', () => {
   });
 
   it('2. Concurrent cancels: exactly one wins (409 for the loser), escrow released once', async () => {
-    // Deterministic price on an asset no other suite touches
-    await app.inject({
-      method: 'POST',
-      url: '/api/market/set-price',
-      headers: { authorization: `Bearer ${traderToken}` },
-      payload: { symbol: 'WEGE3', priceCents: 5240 },
-    });
+    // Deterministic price on an asset no other suite touches (in-process —
+    // ADR-010: the HTTP set-price debug knob was removed with the study artifacts)
+    await setPriceDeterministically('WEGE3', 5240);
 
     const limitRes = await app.inject({
       method: 'POST',
@@ -242,15 +237,10 @@ describe('Aegis FinTech — ADR-007 Order Lifecycle & Fee Attribution', () => {
   it('3. Fee revenue is attributed to the explicit revenue account (3-leg postings)', async () => {
     // Keep the quote sane (10 shares must stay affordable against the welcome
     // balance), but NEVER assert against the pinned price: the dev ticker's
-    // 2.5s random walk can overwrite the pin between this set-price call and
-    // the fill. All economics below are derived from the order responses
+    // 2.5s random walk can overwrite the pin between the price pin and the
+    // fill. All economics below are derived from the order responses
     // themselves — the fee-attribution invariant is price-agnostic.
-    await app.inject({
-      method: 'POST',
-      url: '/api/market/set-price',
-      headers: { authorization: `Bearer ${traderToken}` },
-      payload: { symbol: 'IVVB11', priceCents: 34200 },
-    });
+    await setPriceDeterministically('IVVB11', 34200);
 
     const balanceBefore = await brlBalance(traderToken);
 
@@ -325,12 +315,7 @@ describe('Aegis FinTech — ADR-007 Order Lifecycle & Fee Attribution', () => {
   });
 
   it('4. Limit fills through the matching engine record a SYSTEM_TICKER transition', async () => {
-    await app.inject({
-      method: 'POST',
-      url: '/api/market/set-price',
-      headers: { authorization: `Bearer ${traderToken}` },
-      payload: { symbol: 'WEGE3', priceCents: 5240 },
-    });
+    await setPriceDeterministically('WEGE3', 5240);
 
     const limitRes = await app.inject({
       method: 'POST',
@@ -346,14 +331,8 @@ describe('Aegis FinTech — ADR-007 Order Lifecycle & Fee Attribution', () => {
     expect(order.status).toBe('OPEN');
 
     // Cross the limit: market drops to R$ 49,00 <= R$ 50,00
-    const priceRes = await app.inject({
-      method: 'POST',
-      url: '/api/market/set-price',
-      headers: { authorization: `Bearer ${traderToken}` },
-      payload: { symbol: 'WEGE3', priceCents: 4900 },
-    });
-    expect(priceRes.statusCode).toBe(200);
-    expect(priceRes.json().filledOrdersCount).toBeGreaterThanOrEqual(1);
+    const filledCount = await setPriceDeterministically('WEGE3', 4900);
+    expect(filledCount).toBeGreaterThanOrEqual(1);
 
     const [filled] = await db
       .select({ status: tradeOrders.status, executedPriceCents: tradeOrders.executedPriceCents })

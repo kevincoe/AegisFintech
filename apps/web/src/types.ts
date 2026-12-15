@@ -23,7 +23,7 @@ export interface ToastMessage {
   text: string;
 }
 
-export interface DemoUser {
+export interface User {
   id: string;
   name: string;
   email: string;

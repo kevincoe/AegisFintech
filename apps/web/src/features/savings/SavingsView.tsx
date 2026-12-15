@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { FastForward, PiggyBank, Sparkles } from 'lucide-react';
+import { PiggyBank, Sparkles } from 'lucide-react';
 import {
   formatBps,
   formatCents,
@@ -67,30 +67,6 @@ export function SavingsView({
       onToast(
         'success',
         `${action === 'deposit' ? 'Deposited' : 'Redeemed'} ${formatCents(amountCents, 'BRL')}`
-      );
-    } catch (err) {
-      onToast('error', (err as Error).message);
-    } finally {
-      setBusyVaultId(null);
-    }
-  };
-
-  const handleSimulateYield = async (vaultId: string, businessDays: number) => {
-    if (busyVaultId) return;
-    setBusyVaultId(vaultId);
-    try {
-      const res = await apiRequest<{ yieldAccruedCents: number }>(
-        `/api/savings/vaults/${vaultId}/simulate-yield`,
-        {
-          method: 'POST',
-          idempotencyKey: generateIdempotencyKey('vault-yield'),
-          body: { businessDays },
-        }
-      );
-      onRefreshData();
-      onToast(
-        'success',
-        `Time-Travel (+${businessDays} business days): Accrued +${formatCents(res.yieldAccruedCents, 'BRL')} compound CDI yield!`
       );
     } catch (err) {
       onToast('error', (err as Error).message);
@@ -184,7 +160,7 @@ export function SavingsView({
         </form>
       </div>
 
-      {/* Active Vaults List & Time-Travel Simulator */}
+      {/* Active Vaults List */}
       <div className="lg:col-span-2 space-y-4">
         {vaults.map((vault) => {
           const yieldRatioPct =
@@ -282,34 +258,6 @@ export function SavingsView({
                 >
                   - Redeem to Checking (T+0)
                 </button>
-              </div>
-
-              {/* Didactic Time-Travel Yield Accrual Bar */}
-              <div className="rounded-xl border border-amber-500/30 bg-amber-950/15 p-3.5 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2 text-xs text-amber-200">
-                  <FastForward className="h-4 w-4 text-amber-400 shrink-0" aria-hidden="true" />
-                  <span>
-                    <strong>Didactic Time-Travel:</strong> Accrue compound interest from{' '}
-                    <code className="font-mono text-amber-300">SYS-TREASURY</code>:
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  {[
-                    { days: 1, label: '+1 Day' },
-                    { days: 30, label: '+30 Days (~1.5 mo)' },
-                    { days: 252, label: '+252 Days (1 Full Year)' },
-                  ].map((btn) => (
-                    <button
-                      key={btn.days}
-                      type="button"
-                      disabled={busyVaultId === vault.id}
-                      onClick={() => handleSimulateYield(vault.id, btn.days)}
-                      className="rounded-lg bg-amber-400/20 border border-amber-400/40 px-2.5 py-1 text-xs font-semibold text-amber-300 hover:bg-amber-400/30 disabled:opacity-50 transition cursor-pointer"
-                    >
-                      {btn.label}
-                    </button>
-                  ))}
-                </div>
               </div>
             </div>
           );

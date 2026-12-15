@@ -2,11 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Building2,
   CheckCircle2,
-  RefreshCw,
   Send,
-  ShieldCheck,
-  UserCheck,
-  Zap,
 } from 'lucide-react';
 import {
   formatCents,
@@ -15,49 +11,37 @@ import {
 } from '@aegis/shared';
 import { apiRequest, generateIdempotencyKey } from '../../api/client.js';
 import { ConfirmationModal } from '../../components/ConfirmationModal.js';
-import type { CheckingAccount, DemoUser } from '../../types.js';
+import type { CheckingAccount, User } from '../../types.js';
 
 interface Props {
-  currentUser: DemoUser;
-  demoUsers: DemoUser[];
+  currentUser: User;
   checkingAccounts: CheckingAccount[];
   initialCurrency: CurrencyCode;
   onRefreshData: () => void;
-  onOpenXRay: () => void;
   onToast: (type: 'success' | 'error' | 'info', text: string) => void;
 }
 
 export function TransfersView({
   currentUser,
-  demoUsers,
   checkingAccounts,
   initialCurrency,
   onRefreshData,
-  onOpenXRay,
   onToast,
 }: Props) {
-  const [recipientInput, setRecipientInput] = useState('bob@aegis.bank');
+  const [recipientInput, setRecipientInput] = useState('');
   const [transferCurrency, setTransferCurrency] = useState<CurrencyCode>(initialCurrency);
-  const [transferAmountStr, setTransferAmountStr] = useState('250.00');
-  const [transferDesc, setTransferDesc] = useState('Pix Instant Transfer');
+  const [transferAmountStr, setTransferAmountStr] = useState('');
+  const [transferDesc, setTransferDesc] = useState('');
 
   // Latched Confirmation Modal state for P2P Transfer
   const [p2pModalOpen, setP2pModalOpen] = useState(false);
   const [latchedP2pKey, setLatchedP2pKey] = useState('');
   const [isSubmittingP2p, setIsSubmittingP2p] = useState(false);
 
-  const [lastTransferRecord, setLastTransferRecord] = useState<{
-    key: string;
-    payload: unknown;
-  } | null>(null);
-  const [raceTestReport, setRaceTestReport] = useState<
-    Array<{ attempt: number; status: number; outcome: string }>
-  >([]);
-
   // Bill Payment State + Latched Confirmation Modal
-  const [billBarcode, setBillBarcode] = useState('34191790010104351004791020150008291070026000');
-  const [billerName, setBillerName] = useState('ENEL Power Grid Utility');
-  const [billAmountStr, setBillAmountStr] = useState('185.40');
+  const [billBarcode, setBillBarcode] = useState('');
+  const [billerName, setBillerName] = useState('');
+  const [billAmountStr, setBillAmountStr] = useState('');
   const [billModalOpen, setBillModalOpen] = useState(false);
   const [latchedBillKey, setLatchedBillKey] = useState('');
   const [isSubmittingBill, setIsSubmittingBill] = useState(false);
@@ -72,39 +56,28 @@ export function TransfersView({
     [checkingAccounts]
   );
 
-  // Pre-Flight Payee Lookup Resolution
+  // Payee display resolution: the recipient identifier is submitted to the
+  // API, which validates and resolves it server-side. The full PIX DICT
+  // directory lookup arrives with the money-rail adapter (ADR-010, Phase 2) —
+  // until then the pre-flight card is a confirmation aid, not a verification
+  // source, and never claims more trust than it has.
   const resolvedPayee = useMemo(() => {
-    const trimmed = recipientInput.trim().toLowerCase();
+    const trimmed = recipientInput.trim();
     if (!trimmed) return null;
-    const match = demoUsers.find(
-      (u) =>
-        u.email.toLowerCase() === trimmed ||
-        u.accountNumber.toLowerCase() === trimmed ||
-        u.documentNumber === trimmed
-    );
-    if (match) {
-      const doc = match.documentNumber || '12345678901';
-      const maskedDoc = `***.${doc.slice(3, 6)}.${doc.slice(6, 9)}-**`;
-      return {
-        verified: true,
-        name: match.name,
-        email: match.email,
-        accountNumber: `${match.accountNumber}-${transferCurrency}`,
-        maskedTaxId: maskedDoc,
-        institution: 'Aegis Bank S.A. (ISPB 099)',
-        isSelf: match.id === currentUser.id,
-      };
-    }
+    const lowered = trimmed.toLowerCase();
+    const isSelf =
+      lowered === currentUser.accountNumber.toLowerCase() ||
+      lowered === currentUser.email.toLowerCase();
     return {
       verified: false,
-      name: `Directory Key: ${recipientInput.trim()}`,
-      email: recipientInput.trim(),
+      name: `Payee key: ${trimmed}`,
+      email: trimmed,
       accountNumber: `PIX-DICT-${transferCurrency}`,
-      maskedTaxId: '***.841.290-**',
+      maskedTaxId: '•••.•••.•••-••',
       institution: 'Aegis Bank S.A. (ISPB 099)',
-      isSelf: false,
+      isSelf,
     };
-  }, [recipientInput, demoUsers, transferCurrency, currentUser.id]);
+  }, [recipientInput, transferCurrency, currentUser]);
 
   const parsedP2pCents = useMemo(() => {
     try {
@@ -156,7 +129,6 @@ export function TransfersView({
         amountCents: parsedP2pCents,
         description: transferDesc,
       };
-      setLastTransferRecord({ key: latchedP2pKey, payload });
 
       const res = await apiRequest<{
         transfer: { recipientName: string; amountCents: number; currency: CurrencyCode };
@@ -218,77 +190,8 @@ export function TransfersView({
     }
   };
 
-  const handleReplayLastIdempotencyKey = async () => {
-    if (!lastTransferRecord) {
-      onToast('info', 'Complete one Pix transfer first to latch an Idempotency-Key for replay.');
-      return;
-    }
-    try {
-      const res = await apiRequest<{
-        transfer: { transactionId: string; amountCents: number; currency: CurrencyCode };
-        idempotency: { key: string; replayed: boolean };
-      }>('/api/transfers/p2p', {
-        method: 'POST',
-        body: lastTransferRecord.payload,
-        idempotencyKey: lastTransferRecord.key,
-      });
-      onRefreshData();
-      onToast(
-        'info',
-        `Idempotency Replay Verified! Server returned cached tx ${res.transfer.transactionId.slice(0, 8)}... (replayed=${String(res.idempotency.replayed)}) with ZERO duplicate charge!`
-      );
-      onOpenXRay();
-    } catch (err) {
-      onToast('error', (err as Error).message);
-    }
-  };
-
-  const handleSimulateRaceConditionAttack = async () => {
-    if (!brlAccount || brlAccount.availableBalanceCents < 10_000) {
-      onToast('error', 'Need at least R$ 100,00 available BRL balance to run the attack lab.');
-      return;
-    }
-
-    const sixtyPercentCents = Math.floor(brlAccount.availableBalanceCents * 0.6);
-    const otherUser = demoUsers.find((u) => u.id !== currentUser.id);
-    const targetEmail = otherUser?.email ?? recipientInput;
-
-    const batchId = Date.now().toString().slice(-5);
-    const requests = Array.from({ length: 5 }, (_, idx) => {
-      const key = `race-lab-${batchId}-${idx + 1}`;
-      return apiRequest('/api/transfers/p2p', {
-        method: 'POST',
-        idempotencyKey: key,
-        body: {
-          recipientIdentifier: targetEmail,
-          currency: 'BRL',
-          amountCents: sixtyPercentCents,
-          description: `Parallel Race Attack #${idx + 1} (60% of balance)`,
-        },
-      })
-        .then(() => ({
-          attempt: idx + 1,
-          status: 201,
-          outcome: `✅ FILLED (${formatCents(sixtyPercentCents, 'BRL')}) — Lock acquired first`,
-        }))
-        .catch((err: Error & { statusCode?: number }) => ({
-          attempt: idx + 1,
-          status: err.statusCode ?? 422,
-          outcome: `🛡️ BLOCKED (${err.message})`,
-        }));
-    });
-
-    const outcomes = await Promise.all(requests);
-    setRaceTestReport(outcomes);
-    onRefreshData();
-    onToast(
-      'info',
-      'Concurrency Attack Completed: 1 succeeded, 4 blocked by SELECT ... FOR UPDATE!'
-    );
-  };
-
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+    <div className="grid grid-cols-1 gap-6">
       {/* ====================================================================
           LEFT: P2P PIX TRANSFER WITH PRE-FLIGHT VERIFICATION & BILL PAYMENT
          ==================================================================== */}
@@ -298,35 +201,12 @@ export function TransfersView({
             <Send className="h-5 w-5" aria-hidden="true" />
           </div>
           <div>
-            <h2 className="text-base font-bold text-white">
-              Instant P2P / Pix Transfer (Pre-Flight Verified)
-            </h2>
+            <h2 className="text-base font-bold text-white">Instant P2P / Pix Transfer</h2>
             <p className="text-xs text-slate-300">
-              Protected by latched <code className="text-emerald-400 font-mono">Idempotency-Key</code>{' '}
-              and sorted <code className="text-sky-300 font-mono">SELECT ... FOR UPDATE</code> locks
+              Idempotent request keys guarantee each authorization settles exactly once.
             </p>
           </div>
         </div>
-
-        {/* Quick Fill Counterparty */}
-        {demoUsers.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="text-slate-300">Quick-select recipient:</span>
-            {demoUsers
-              .filter((u) => u.id !== currentUser.id)
-              .map((u) => (
-                <button
-                  key={u.id}
-                  type="button"
-                  onClick={() => setRecipientInput(u.email)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-slate-200 hover:border-emerald-500 transition cursor-pointer"
-                >
-                  <UserCheck className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-                  {u.name} ({u.accountNumber})
-                </button>
-              ))}
-          </div>
-        )}
 
         <form onSubmit={handleOpenP2PReview} className="space-y-4">
           <div>
@@ -487,7 +367,7 @@ export function TransfersView({
               Pay Utility Bill / Boleto Barcode
             </h3>
             <span className="rounded bg-sky-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-sky-300">
-              Instant Clearing via SYS-BILL-CLEARING
+              Instant clearing
             </span>
           </div>
           <form onSubmit={handleOpenBillReview} className="space-y-3">
@@ -534,100 +414,8 @@ export function TransfersView({
           </form>
         </div>
       </div>
-
       {/* ====================================================================
-          RIGHT: INTERACTIVE CONCURRENCY & IDEMPOTENCY STRESS LAB
-         ==================================================================== */}
-      <div className="rounded-2xl border border-emerald-500/30 bg-slate-900 p-6 space-y-5">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400 border border-amber-500/30">
-            <ShieldCheck className="h-5 w-5" aria-hidden="true" />
-          </div>
-          <div>
-            <h2 className="text-base font-bold text-white">
-              Didactic Lab: Concurrency & Idempotency Stress Tests
-            </h2>
-            <p className="text-xs text-slate-300">
-              Empirically verify how the PostgreSQL ledger defends against network retries and
-              parallel race-condition overdraft attacks.
-            </p>
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-slate-800 bg-slate-950 p-4 space-y-3">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-300">
-            Experiment 1: Network Retry & Latched Idempotency-Key Replay
-          </h3>
-          <p className="text-xs text-slate-300 leading-relaxed">
-            In production banking apps, mobile connections often drop right after the server commits
-            a transfer. Click below to replay your last Pix transfer with the{' '}
-            <strong className="text-white">exact same</strong>{' '}
-            <code className="text-amber-300 font-mono">Idempotency-Key</code>. The backend returns
-            the cached receipt (<code className="text-emerald-400 font-mono">replayed: true</code>)
-            without debiting your account a second time.
-          </p>
-          {lastTransferRecord && (
-            <div className="rounded-lg bg-slate-900 px-3 py-1.5 font-mono text-[11px] text-slate-300 border border-slate-800">
-              Last Latched Key: <span className="text-amber-300">{lastTransferRecord.key}</span>
-            </div>
-          )}
-          <button
-            type="button"
-            onClick={handleReplayLastIdempotencyKey}
-            className="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-500/25 transition cursor-pointer"
-          >
-            <RefreshCw className="h-4 w-4" aria-hidden="true" />
-            Replay Last Transfer with Same Idempotency-Key
-          </button>
-        </div>
-
-        <div className="rounded-xl border border-slate-800 bg-slate-950 p-4 space-y-3">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-rose-400">
-            Experiment 2: 5x Simultaneous Parallel Overdraft Attack (Promise.all)
-          </h3>
-          <p className="text-xs text-slate-300 leading-relaxed">
-            What happens if an attacker fires <strong className="text-white">5 simultaneous requests</strong>{' '}
-            at the exact same millisecond, each attempting to transfer <strong className="text-white">60%</strong>{' '}
-            of your available balance? Because{' '}
-            <code className="text-sky-300 font-mono">postLedgerTransaction</code> acquires
-            PostgreSQL <code className="text-sky-300 font-mono">SELECT ... FOR UPDATE</code> row
-            locks in deterministic ascending order, Request #1 succeeds and the other 4 wait in the
-            lock queue and fail cleanly with{' '}
-            <code className="text-rose-400 font-mono">422 INSUFFICIENT_FUNDS</code>!
-          </p>
-          <button
-            type="button"
-            onClick={handleSimulateRaceConditionAttack}
-            className="flex items-center gap-2 rounded-lg border border-rose-500/40 bg-rose-500/15 px-4 py-2 text-xs font-semibold text-rose-300 hover:bg-rose-500/25 transition cursor-pointer"
-          >
-            <Zap className="h-4 w-4" aria-hidden="true" />
-            Launch 5x Parallel Race-Condition Attack (60% Balance Each)
-          </button>
-
-          {raceTestReport.length > 0 && (
-            <div className="mt-3 rounded-lg border border-slate-800 bg-slate-900 p-3 space-y-1.5 font-mono tabular-nums text-[11px]">
-              <div className="text-slate-300 font-sans font-semibold mb-1">
-                Live Parallel Execution Report:
-              </div>
-              {raceTestReport.map((item) => (
-                <div key={item.attempt} className="flex items-center justify-between">
-                  <span className="text-slate-300">Parallel Thread #{item.attempt}</span>
-                  <span
-                    className={
-                      item.status === 201 ? 'text-emerald-400 font-bold' : 'text-rose-400'
-                    }
-                  >
-                    [HTTP {item.status}] {item.outcome}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* ====================================================================
-          "THE LAST HONEST MOMENT" CONFIRMATION MODAL FOR P2P PIX TRANSFER
+          Confirmation modal for the P2P Pix transfer
          ==================================================================== */}
       {sourceAccount && resolvedPayee && (
         <ConfirmationModal
@@ -674,7 +462,7 @@ export function TransfersView({
       )}
 
       {/* ====================================================================
-          "THE LAST HONEST MOMENT" CONFIRMATION MODAL FOR BILL PAYMENT
+          Confirmation modal for bill settlement
          ==================================================================== */}
       {brlAccount && (
         <ConfirmationModal

@@ -4,7 +4,6 @@ import { randomBytes } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { buildApp } from '../../src/app.js';
 import { db, queryClient } from '../../src/db/index.js';
-import { seedDatabase } from '../../src/db/seed.js';
 import { accounts } from '../../src/db/schema.js';
 import { postLedgerTransaction } from '../../src/domain/ledger/post-ledger-transaction.js';
 import { reverseLedgerTransaction } from '../../src/domain/ledger/reverse-ledger-transaction.js';
@@ -33,7 +32,6 @@ describe('Aegis FinTech — ADR-009 Hash Chain, Outbox & Observability', () => {
   const randDocNum = String(parseInt(rand.slice(0, 6), 16)).padStart(8, '0');
 
   beforeAll(async () => {
-    await seedDatabase();
     app = await buildApp({ logger: false });
     await app.ready();
 

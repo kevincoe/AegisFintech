@@ -19,9 +19,8 @@ import { AppError } from '../../core/errors.js';
  * 4. Weighted-average price uses BigInt floor division (conservative: the broker
  *    never books a fraction of a cent of cost basis it cannot settle).
  * 5. `bigint(mode: 'number')` in the schema is safe up to 2^53-1 cents (~R$ 90
- *    trillion per account) — documented ceiling for this study case; a production
- *    ledger handling institutional balances would switch to `mode: 'bigint'` end
- *    to end (see ADR-002).
+ *    trillion per account) — the documented ceiling; an institutional-scale
+ *    ledger would switch to `mode: 'bigint'` end to end (see ADR-002).
  */
 export type LedgerDirection = 'DEBIT' | 'CREDIT';
 
@@ -33,7 +32,7 @@ export interface LedgerPostingInput {
 }
 
 /**
- * DIDACTIC INVARIANT #1: Double-Entry Zero-Sum Law (ADR-002)
+ * INVARIANT #1: Double-Entry Zero-Sum Law (ADR-002)
  * Every financial transaction must have at least one DEBIT and one CREDIT per currency,
  * and the sum of DEBITs must equal the sum of CREDITs for each currency involved.
  */
@@ -79,7 +78,7 @@ export function assertBalancedPostings(postings: readonly LedgerPostingInput[]):
 }
 
 /**
- * DIDACTIC INVARIANT #2: Deterministic Lock Ordering (ADR-003)
+ * INVARIANT #2: Deterministic Lock Ordering (ADR-003)
  * Always sort unique account IDs in ascending lexicographical order before `SELECT ... FOR UPDATE`.
  * This guarantees that concurrent A->B and B->A transfers lock accounts in the exact same sequence,
  * eliminating circular wait conditions (AB-BA database deadlocks).

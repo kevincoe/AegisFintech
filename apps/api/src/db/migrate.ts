@@ -352,10 +352,10 @@ export async function ensureSchema(): Promise<void> {
   //      (account_id, currency) -> accounts(id, currency))
   //   4. at most one reversal per original transaction (partial unique index)
   //
-  // Production hardening beyond this scope (documented, deliberately not applied
-  // in the study case): revoke UPDATE/DELETE on the ledger tables from the
-  // application role and grant INSERT/SELECT only, so a compromised service
-  // cannot disable the triggers themselves.
+  // Production ops path (documented scale/hardening item, ADR-010): revoke
+  // UPDATE/DELETE on the ledger tables from the application role and grant
+  // INSERT/SELECT only, so a compromised service cannot disable the triggers
+  // themselves.
   // ==========================================================================
     await tx.execute(sql`
     -- (4) Reversal support: a REVERSAL transaction links to the original it offsets

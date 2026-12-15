@@ -77,15 +77,6 @@ export const SavingsVaultMoveInputSchema = z.object({
 });
 export type SavingsVaultMoveInput = z.infer<typeof SavingsVaultMoveInputSchema>;
 
-export const SimulateYieldInputSchema = z.object({
-  businessDays: z
-    .number()
-    .int()
-    .min(1, 'Must simulate at least 1 business day')
-    .max(1260, 'Maximum 5 years (1260 business days) per simulation step'),
-});
-export type SimulateYieldInput = z.infer<typeof SimulateYieldInputSchema>;
-
 // ============================================================================
 // 4. FX Currency Exchange Schemas
 // ============================================================================

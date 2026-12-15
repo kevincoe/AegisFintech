@@ -4,7 +4,6 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { buildApp } from '../../src/app.js';
 import { env } from '../../src/config/env.js';
 import { queryClient } from '../../src/db/index.js';
-import { seedDatabase } from '../../src/db/seed.js';
 
 /**
  * CodeQL alert remediation (PR #2):
@@ -23,7 +22,6 @@ import { seedDatabase } from '../../src/db/seed.js';
  */
 describe('Aegis FinTech — Rate Limiting & Logout Hardening (CodeQL #7/#8/#9)', () => {
   beforeAll(async () => {
-    await seedDatabase();
   });
 
   afterAll(async () => {

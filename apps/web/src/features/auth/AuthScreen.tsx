@@ -1,28 +1,21 @@
 import React, { useState } from 'react';
-import { Landmark, ShieldCheck, Sparkles } from 'lucide-react';
+import { Landmark, ShieldCheck } from 'lucide-react';
 import { apiRequest, setAuthToken } from '../../api/client.js';
-import type { DemoUser } from '../../types.js';
+import type { User } from '../../types.js';
 
 interface Props {
-  demoUsers: DemoUser[];
   onAuthenticated: (message: string) => void;
   onError: (message: string) => void;
-  onQuickSwitch: (userId: string) => void;
 }
 
-export function AuthScreen({
-  demoUsers,
-  onAuthenticated,
-  onError,
-  onQuickSwitch,
-}: Props) {
+export function AuthScreen({ onAuthenticated, onError }: Props) {
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
-  const [loginEmail, setLoginEmail] = useState('alice@aegis.bank');
-  const [loginPassword, setLoginPassword] = useState('password123');
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
   const [regName, setRegName] = useState('');
   const [regEmail, setRegEmail] = useState('');
   const [regDoc, setRegDoc] = useState('');
-  const [regPassword, setRegPassword] = useState('password123');
+  const [regPassword, setRegPassword] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -30,7 +23,7 @@ export function AuthScreen({
     if (isSubmitting) return;
     setIsSubmitting(true);
     try {
-      const res = await apiRequest<{ token: string; user: DemoUser }>('/api/auth/login', {
+      const res = await apiRequest<{ token: string; user: User }>('/api/auth/login', {
         method: 'POST',
         body: { email: loginEmail, password: loginPassword },
       });
@@ -48,7 +41,7 @@ export function AuthScreen({
     if (isSubmitting) return;
     setIsSubmitting(true);
     try {
-      const res = await apiRequest<{ token: string; user: DemoUser }>('/api/auth/register', {
+      const res = await apiRequest<{ token: string; user: User }>('/api/auth/register', {
         method: 'POST',
         body: {
           name: regName,
@@ -78,36 +71,10 @@ export function AuthScreen({
           <div>
             <h1 className="text-xl font-bold tracking-tight text-white">Aegis FinTech</h1>
             <p className="text-xs text-slate-300">
-              Institutional Banking, FX & Stock Terminal — Architecture Study Case
+              Institutional Banking, FX & Stock Terminal
             </p>
           </div>
         </div>
-
-        {/* Instant Demo User Quick-Login Cards */}
-        {demoUsers.length > 0 && (
-          <div className="mb-6 rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-4">
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-300 mb-2.5">
-              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-              One-Click Study Case Demo Accounts
-            </div>
-            <div className="grid grid-cols-2 gap-2.5">
-              {demoUsers.slice(0, 2).map((u) => (
-                <button
-                  key={u.id}
-                  type="button"
-                  onClick={() => onQuickSwitch(u.id)}
-                  className="flex flex-col items-start rounded-lg border border-slate-700 bg-slate-900/90 p-2.5 text-left hover:border-emerald-500/60 hover:bg-slate-800 transition cursor-pointer"
-                >
-                  <span className="text-xs font-semibold text-white">{u.name}</span>
-                  <span className="text-[11px] font-mono text-emerald-400">
-                    Acc: {u.accountNumber}
-                  </span>
-                  <span className="text-[10px] text-slate-300 truncate w-full">{u.email}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
 
         {/* Mode Toggle */}
         <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-950 p-1 mb-5 border border-slate-800">

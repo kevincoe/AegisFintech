@@ -4,11 +4,10 @@ import { and, desc, eq, sql } from 'drizzle-orm';
 import {
   CreateSavingsVaultInputSchema,
   SavingsVaultMoveInputSchema,
-  SimulateYieldInputSchema,
   type CurrencyCode,
   type SavingsProductType,
 } from '@aegis/shared';
-import { db } from '../../db/index.js';
+import { db, type DbTransaction } from '../../db/index.js';
 import { accounts, savingsVaults } from '../../db/schema.js';
 import { AppError } from '../../core/errors.js';
 import { requireAuth } from '../../core/auth.js';
@@ -352,105 +351,89 @@ export async function savingsRoutes(app: FastifyInstance): Promise<void> {
       });
     }
   );
+}
 
-  /**
-   * POST /api/savings/vaults/:vaultId/simulate-yield
-   * Didactic Time-Travel Simulator: Fast-forwards `businessDays` (e.g., 1d, 30d, 252d)
-   * and credits compound interest from `SYS-TREASURY` into the vault's backing ledger account.
-   */
-  app.post(
-    '/api/savings/vaults/:vaultId/simulate-yield',
-    { preHandler: [requireAuth] },
-    async (request, reply) => {
-      const userId = request.authUser!.id;
-      const { vaultId } = request.params as { vaultId: string };
-      const body = SimulateYieldInputSchema.parse(request.body);
-      const idempotencyKey = request.headers['idempotency-key'] as string | undefined;
+/**
+ * Yield accrual domain operation (ADR-010): credits compound CDI interest
+ * from SYS-TREASURY into the vault's backing ledger account, atomically.
+ *
+ * Called by the scheduled yield-accrual worker (Phase 2) and by integration
+ * tests. The user-facing "time-travel simulator" endpoint was removed with
+ * the study artifacts — in a real bank, yield accrual is a scheduled
+ * operational job, never a customer-triggered time machine.
+ */
+export async function accrueVaultYield(
+  tx: DbTransaction,
+  params: { userId: string; vaultId: string; businessDays: number; idempotencyKey: string }
+) {
+  const [vault] = await tx
+    .select()
+    .from(savingsVaults)
+    .where(and(eq(savingsVaults.id, params.vaultId), eq(savingsVaults.userId, params.userId)))
+    .limit(1);
 
-      const result = await executeIdempotent({
-        userId,
-        idempotencyKey,
-        endpoint: `POST /api/savings/vaults/${vaultId}/simulate-yield`,
-        payload: body,
-        statusCode: 200,
-        handler: async (tx) => {
-          const [vault] = await tx
-            .select()
-            .from(savingsVaults)
-            .where(and(eq(savingsVaults.id, vaultId), eq(savingsVaults.userId, userId)))
-            .limit(1);
+  if (!vault) {
+    throw new AppError('NOT_FOUND', 'Savings vault not found', 404);
+  }
 
-          if (!vault) {
-            throw new AppError('NOT_FOUND', 'Savings vault not found', 404);
-          }
+  const currentTotal = vault.principalCents + vault.accruedYieldCents;
+  if (currentTotal <= 0) {
+    throw new AppError(
+      'VALIDATION_ERROR',
+      'Deposit funds into the vault before accruing yield.',
+      400
+    );
+  }
 
-          const currentTotal = vault.principalCents + vault.accruedYieldCents;
-          if (currentTotal <= 0) {
-            throw new AppError(
-              'VALIDATION_ERROR',
-              'Deposit funds into the vault before simulating compound interest.',
-              400
-            );
-          }
+  const yieldCalc = calculateCompoundYield({
+    balanceCents: currentTotal,
+    annualRateBps: vault.annualRateBps,
+    businessDays: params.businessDays,
+  });
 
-          const yieldCalc = calculateCompoundYield({
-            balanceCents: currentTotal,
-            annualRateBps: vault.annualRateBps,
-            businessDays: body.businessDays,
-          });
+  const currency = vault.currency as CurrencyCode;
+  const sysTreasury = await getOrCreateSystemAccount(tx, 'SYS-TREASURY', currency);
 
-          const currency = vault.currency as CurrencyCode;
-          const sysTreasury = await getOrCreateSystemAccount(tx, 'SYS-TREASURY', currency);
+  const receipt = await postLedgerTransaction(tx, {
+    idempotencyKey: params.idempotencyKey,
+    category: 'SAVINGS_YIELD',
+    description: `CDI Yield Accrual (+${params.businessDays} business days @ ${vault.cdiPercentage}% CDI) on "${vault.name}"`,
+    metadata: {
+      businessDays: params.businessDays,
+      annualRateBps: vault.annualRateBps,
+      grossYieldCents: yieldCalc.grossYieldCents,
+    },
+    postings: [
+      {
+        accountId: sysTreasury.id,
+        direction: 'DEBIT',
+        amountCents: yieldCalc.grossYieldCents,
+        currency,
+      },
+      {
+        accountId: vault.backingAccountId,
+        direction: 'CREDIT',
+        amountCents: yieldCalc.grossYieldCents,
+        currency,
+      },
+    ],
+  });
 
-          const receipt = await postLedgerTransaction(tx, {
-            idempotencyKey,
-            category: 'SAVINGS_YIELD',
-            description: `CDI Yield Accrual (+${body.businessDays} business days @ ${vault.cdiPercentage}% CDI) on "${vault.name}"`,
-            metadata: {
-              businessDays: body.businessDays,
-              annualRateBps: vault.annualRateBps,
-              grossYieldCents: yieldCalc.grossYieldCents,
-            },
-            postings: [
-              {
-                accountId: sysTreasury.id,
-                direction: 'DEBIT',
-                amountCents: yieldCalc.grossYieldCents,
-                currency,
-              },
-              {
-                accountId: vault.backingAccountId,
-                direction: 'CREDIT',
-                amountCents: yieldCalc.grossYieldCents,
-                currency,
-              },
-            ],
-          });
+  const [updated] = await tx
+    .update(savingsVaults)
+    .set({
+      accruedYieldCents: vault.accruedYieldCents + yieldCalc.grossYieldCents,
+      simulatedDaysElapsed: vault.simulatedDaysElapsed + params.businessDays,
+    })
+    .where(eq(savingsVaults.id, vault.id))
+    .returning();
 
-          const [updated] = await tx
-            .update(savingsVaults)
-            .set({
-              accruedYieldCents: vault.accruedYieldCents + yieldCalc.grossYieldCents,
-              simulatedDaysElapsed: vault.simulatedDaysElapsed + body.businessDays,
-            })
-            .where(eq(savingsVaults.id, vault.id))
-            .returning();
-
-          return {
-            vault: {
-              ...updated!,
-              totalBalanceCents: updated!.principalCents + updated!.accruedYieldCents,
-            },
-            yieldAccruedCents: yieldCalc.grossYieldCents,
-            ledgerReceipt: receipt,
-          };
-        },
-      });
-
-      return reply.status(result.statusCode).send({
-        ...result.body,
-        idempotency: { key: result.idempotencyKey, replayed: result.replayed },
-      });
-    }
-  );
+  return {
+    vault: {
+      ...updated!,
+      totalBalanceCents: updated!.principalCents + updated!.accruedYieldCents,
+    },
+    yieldAccruedCents: yieldCalc.grossYieldCents,
+    ledgerReceipt: receipt,
+  };
 }

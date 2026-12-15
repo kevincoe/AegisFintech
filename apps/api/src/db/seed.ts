@@ -1,6 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { db, queryClient, type DbTransaction } from './index.js';
 import { ensureSchema } from './migrate.js';
+import { env } from '../config/env.js';
 import {
   accounts,
   financialAccountRoles,
@@ -250,7 +251,20 @@ async function ensureCrmSeedData(
 
 export async function seedDatabase(): Promise<void> {
   await ensureSchema();
+  await seedSystemInfrastructure();
 
+  // ADR-010: demo customers are test/dev fixtures only — production boots
+  // never seed them (vitest enables SEED_DEMO_DATA via its hermetic env).
+  if (env.SEED_DEMO_DATA) {
+    await seedDemoCustomers();
+  }
+}
+
+/**
+ * System liquidity accounts + listed market assets — the production
+ * prerequisites every deployment needs before serving traffic.
+ */
+async function seedSystemInfrastructure(): Promise<void> {
   await db.transaction(async (tx) => {
     // 1. Ensure System Liquidity Accounts for all currencies
     for (const currency of ['BRL', 'USD', 'EUR'] as const) {
@@ -263,7 +277,16 @@ export async function seedDatabase(): Promise<void> {
 
     // 2. Ensure Default Stock Market Assets
     await ensureDefaultAssets(tx);
+  });
+}
 
+/**
+ * Demo customers (Alice Silva & Bob Santos) with sample Pix transfer, savings
+ * vault, and stock position — TEST/DEV FIXTURES ONLY, gated behind
+ * SEED_DEMO_DATA (ADR-010). Integration suites rely on them as counterparties.
+ */
+async function seedDemoCustomers(): Promise<void> {
+  await db.transaction(async (tx) => {
     // 3. Check if Alice already exists
     const [existingAlice] = await tx
       .select()
@@ -283,7 +306,7 @@ export async function seedDatabase(): Promise<void> {
       return;
     }
 
-    // 4. Create Demo User 1: Alice Silva (Primary Learner Account)
+    // 4. Create demo fixture customer 1: Alice Silva (primary fixture account)
     const { user: alice } = await createUserWithAccounts(tx, {
       name: 'Alice Silva',
       email: 'alice@aegis.bank',
@@ -295,7 +318,7 @@ export async function seedDatabase(): Promise<void> {
       welcomeEurCents: 120_000, // € 1.200,00
     });
 
-    // 5. Create Demo User 2: Bob Santos (Counterparty for P2P Pix Transfers)
+    // 5. Create demo fixture customer 2: Bob Santos (counterparty fixture)
     const { user: bob } = await createUserWithAccounts(tx, {
       name: 'Bob Santos',
       email: 'bob@aegis.bank',
@@ -453,7 +476,11 @@ export async function seedDatabase(): Promise<void> {
 if (import.meta.url === `file://${process.argv[1]}`) {
   seedDatabase()
     .then(async () => {
-      console.log('🌱 Database seeded with System Accounts, Market Assets, and Demo Users (Alice & Bob).');
+      console.log(
+        env.SEED_DEMO_DATA
+          ? '🌱 Seeded system infrastructure + demo customers (SEED_DEMO_DATA enabled).'
+          : '🌱 Seeded system infrastructure (system accounts + market assets).'
+      );
       await queryClient.end();
     })
     .catch(async (err) => {

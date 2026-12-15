@@ -3,7 +3,6 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { CurrencyCode } from '@aegis/shared';
 import { apiRequest, setAuthToken } from './api/client.js';
 import { AppShell } from './components/AppShell.js';
-import { EngineeringXRayDrawer } from './components/EngineeringXRayDrawer.js';
 import { ToastBanner } from './components/ToastBanner.js';
 import { AuthScreen } from './features/auth/AuthScreen.js';
 import { CrmWorkspaceView } from './features/crm/CrmWorkspaceView.js';
@@ -16,7 +15,7 @@ import type {
   ActiveSection,
   CheckingAccount,
   CrmOverviewResponse,
-  DemoUser,
+  User,
   FxPair,
   MarketAsset,
   NetWorthSummary,
@@ -31,7 +30,6 @@ import type {
 export function App() {
   const queryClient = useQueryClient();
   const [activeSection, setActiveSection] = useState<ActiveSection>('dashboard');
-  const [xrayOpen, setXrayOpen] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
   // Cross-section navigation context
@@ -59,16 +57,11 @@ export function App() {
   // ============================================================================
   // Queries: Current Session & Financial Domain State
   // ============================================================================
-  const demoUsersQuery = useQuery({
-    queryKey: ['demo-users'],
-    queryFn: () => apiRequest<{ users: DemoUser[] }>('/api/auth/demo-users'),
-  });
-
   const meQuery = useQuery({
     queryKey: ['auth-me'],
     queryFn: () =>
       apiRequest<{
-        user: DemoUser;
+        user: User;
         accounts: CheckingAccount[];
       }>('/api/auth/me'),
     retry: false,
@@ -218,21 +211,6 @@ export function App() {
   // ============================================================================
   // Session Handlers
   // ============================================================================
-  const handleQuickSwitch = async (targetUserId: string) => {
-    try {
-      const res = await apiRequest<{ token: string; user: DemoUser }>(
-        `/api/auth/quick-switch/${targetUserId}`,
-        { method: 'POST' }
-      );
-      setAuthToken(res.token);
-      await queryClient.invalidateQueries({ queryKey: ['auth-me'] });
-      refreshAllFinancialData();
-      showToast('info', `Switched active session to ${res.user.name} (${res.user.accountNumber})`);
-    } catch (err) {
-      showToast('error', (err as Error).message);
-    }
-  };
-
   const handleLogout = async () => {
     await apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {});
     setAuthToken(null);
@@ -243,15 +221,12 @@ export function App() {
     return (
       <>
         <AuthScreen
-          demoUsers={demoUsersQuery.data?.users ?? []}
           onAuthenticated={async (msg) => {
             await queryClient.invalidateQueries({ queryKey: ['auth-me'] });
-            await queryClient.invalidateQueries({ queryKey: ['demo-users'] });
             refreshAllFinancialData();
             showToast('success', msg);
           }}
           onError={(msg) => showToast('error', msg)}
-          onQuickSwitch={handleQuickSwitch}
         />
         <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
       </>
@@ -268,11 +243,8 @@ export function App() {
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
       <AppShell
         currentUser={currentUser}
-        demoUsers={demoUsersQuery.data?.users ?? []}
         activeSection={activeSection}
         onSelectSection={setActiveSection}
-        onQuickSwitchUser={handleQuickSwitch}
-        onOpenXRay={() => setXrayOpen(true)}
         onLogout={handleLogout}
         assets={assets}
         priceFlashMap={priceFlashMap}
@@ -308,11 +280,9 @@ export function App() {
         {activeSection === 'transfers' && (
           <TransfersView
             currentUser={currentUser}
-            demoUsers={demoUsersQuery.data?.users ?? []}
             checkingAccounts={checkingAccounts}
             initialCurrency={transferCurrency}
             onRefreshData={refreshAllFinancialData}
-            onOpenXRay={() => setXrayOpen(true)}
             onToast={showToast}
           />
         )}
@@ -371,8 +341,6 @@ export function App() {
           />
         )}
       </main>
-
-      <EngineeringXRayDrawer isOpen={xrayOpen} onClose={() => setXrayOpen(false)} />
     </div>
   );
 }

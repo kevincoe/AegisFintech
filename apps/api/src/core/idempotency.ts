@@ -22,7 +22,7 @@ export function hashPayload(payload: unknown): string {
 /**
  * Executes a financial operation inside an ACID PostgreSQL transaction protected by an `Idempotency-Key`.
  *
- * DIDACTIC NOTE (ADR-003):
+ * RATIONALE (ADR-003):
  * Why do we serialize on `(userId, idempotencyKey, endpoint)` using a transactional advisory lock?
  * Suppose a client sends two identical HTTP requests with the same `Idempotency-Key` at the exact
  * same millisecond. Without a lock on the key itself, both transactions would check `idempotency_records`,

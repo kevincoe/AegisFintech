@@ -1,9 +1,9 @@
 /**
  * ADR-009 — Dependency-free metrics registry with Prometheus text exposition.
  *
- * In-process counters only (study-case scope; AGENTS.md Zone 2: no prom-client
- * for something this small). Production would scrape these into a real
- * collector and set SLO alerts on posting volume, reconciliation breaks, and
+ * In-process counters with Prometheus text exposition (ADR-009). ADR-010:
+ * these bootstrap the production observability path — OTel/Prometheus
+ * scraping with SLO alerts on posting volume, reconciliation breaks, and
  * fill rates. Counters are operationally useful but never financial records —
  * they may drift on process restart, by design.
  */

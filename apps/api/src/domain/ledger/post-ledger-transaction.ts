@@ -83,7 +83,7 @@ interface LockedAccountRow {
 /**
  * Atomic Double-Entry Ledger Engine (`postLedgerTransaction`)
  *
- * DIDACTIC SUMMARY (ADR-002 & ADR-003):
+ * ENGINE SUMMARY (ADR-002 & ADR-003):
  * 1. Validates that `sum(DEBIT) === sum(CREDIT)` per currency before touching the database.
  * 2. Sorts all unique `accountId`s lexicographically (`ORDER BY id ASC`) to prevent AB-BA deadlocks.
  * 3. Acquires PostgreSQL row-level pessimistic locks (`SELECT ... FOR UPDATE`).

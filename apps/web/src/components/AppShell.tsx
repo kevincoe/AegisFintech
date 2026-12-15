@@ -1,5 +1,4 @@
 import {
-  Activity,
   CandlestickChart,
   Globe,
   Landmark,
@@ -11,24 +10,20 @@ import {
   ShieldCheck,
   TrendingDown,
   TrendingUp,
-  UserCheck,
   Wallet,
 } from 'lucide-react';
 import { formatCents } from '@aegis/shared';
 import type {
   ActiveSection,
-  DemoUser,
+  User,
   MarketAsset,
   SseConnectionStatus,
 } from '../types.js';
 
 interface Props {
-  currentUser: DemoUser;
-  demoUsers: DemoUser[];
+  currentUser: User;
   activeSection: ActiveSection;
   onSelectSection: (section: ActiveSection) => void;
-  onQuickSwitchUser: (userId: string) => void;
-  onOpenXRay: () => void;
   onLogout: () => void;
   assets: MarketAsset[];
   priceFlashMap: Record<string, 'up' | 'down' | undefined>;
@@ -39,11 +34,8 @@ interface Props {
 
 export function AppShell({
   currentUser,
-  demoUsers,
   activeSection,
   onSelectSection,
-  onQuickSwitchUser,
-  onOpenXRay,
   onLogout,
   assets,
   priceFlashMap,
@@ -74,44 +66,8 @@ export function AppShell({
             </div>
           </div>
 
-          {/* Instant Demo Account Switcher + SSE Controls + X-Ray Toggle */}
+          {/* SSE Controls + Session */}
           <div className="flex flex-wrap items-center gap-2.5">
-            {demoUsers.length > 0 && (
-              <div
-                className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 p-1"
-                role="group"
-                aria-label="Quick switch demo user"
-              >
-                <span className="px-2 text-[11px] text-slate-300 flex items-center gap-1">
-                  <UserCheck className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-                  Switch User:
-                </span>
-                {demoUsers.map((u) => (
-                  <button
-                    key={u.id}
-                    type="button"
-                    onClick={() => onQuickSwitchUser(u.id)}
-                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
-                      u.id === currentUser.id
-                        ? 'bg-emerald-500 text-slate-950 font-semibold'
-                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                    }`}
-                  >
-                    {u.name.split(' ')[0]} ({u.accountNumber})
-                  </button>
-                ))}
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={onOpenXRay}
-              className="flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 transition cursor-pointer"
-            >
-              <Activity className="h-4 w-4" aria-hidden="true" />
-              Engineering X-Ray
-            </button>
-
             <button
               type="button"
               onClick={onLogout}

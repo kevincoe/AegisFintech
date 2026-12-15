@@ -32,18 +32,33 @@ function loadDotEnvIfNeeded(): void {
 
 loadDotEnvIfNeeded();
 
+// ADR-010 / production constitution: secrets fail fast. In production there
+// are NO defaults for security-relevant configuration — missing or weak
+// values crash boot. Development/test keep documented local conveniences.
+const isProduction = process.env.NODE_ENV === 'production';
+
 const EnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().default(3333),
-  DATABASE_URL: z
-    .string()
-    .url('DATABASE_URL must be a valid PostgreSQL connection string')
-    .default('postgresql://aegis:aegis_dev_password@localhost:5432/aegis_fintech'),
-  JWT_SECRET: z
-    .string()
-    .min(16, 'JWT_SECRET must be at least 16 characters long')
-    .default('aegis-fintech-study-case-super-secret-jwt-key-2026'),
-  CORS_ORIGIN: z.string().default('http://localhost:5173'),
+  DATABASE_URL: isProduction
+    ? z.string().url('DATABASE_URL must be a valid PostgreSQL connection string')
+    : z
+        .string()
+        .url('DATABASE_URL must be a valid PostgreSQL connection string')
+        .default('postgresql://aegis:aegis_dev_password@localhost:5432/aegis_fintech'),
+  // No default in ANY environment (the study-case default secret is retired —
+  // ADR-010). HS256 needs a >= 256-bit secret; 32 ASCII chars is the floor.
+  JWT_SECRET: z.string().min(32, 'JWT_SECRET is mandatory and must be at least 32 characters'),
+  CORS_ORIGIN: isProduction
+    ? z.string().min(1, 'CORS_ORIGIN is mandatory in production (comma-separated allowlist)')
+    : z.string().default('http://localhost:5173'),
+  // ADR-010: demo customers (Alice/Bob fixtures) are test/dev infrastructure
+  // only — production never seeds them. Integration tests enable this via
+  // vitest's hermetic env.
+  SEED_DEMO_DATA: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((value) => value === 'true'),
   MARKET_TICK_INTERVAL_MS: z.coerce.number().int().min(500).default(2500),
   // ADR-005: Idempotency keys are a finite-window contract (Stripe uses 24h, settlement APIs 48h).
   // Records older than this window are purged so keys stop acting as permanent deduplication.
