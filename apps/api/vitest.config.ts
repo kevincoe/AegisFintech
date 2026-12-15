@@ -13,6 +13,9 @@ export default defineConfig({
       JWT_SECRET: 'aegis-integration-test-only-secret-not-used-in-production-0123456789',
       DATABASE_URL: 'postgresql://aegis:aegis_dev_password@localhost:5432/aegis_fintech',
       SEED_DEMO_DATA: 'true',
+      // Empty = in-process rate-limit store: tests stay hermetic regardless
+      // of the developer's .env (loadDotEnvIfNeeded never overrides a defined key).
+      REDIS_URL: '',
     },
   },
 });

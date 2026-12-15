@@ -1,9 +1,12 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import { randomUUID } from 'node:crypto';
+import { sql } from 'drizzle-orm';
+import { Redis } from 'ioredis';
 import cors from '@fastify/cors';
 import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
 import { env } from './config/env.js';
+import { db } from './db/index.js';
 import { globalErrorHandler } from './core/errors.js';
 import { incrementCounter } from './core/metrics.js';
 import { authRoutes } from './modules/auth/routes.js';
@@ -15,6 +18,17 @@ import { tradingRoutes } from './modules/trading/routes.js';
 import { crmRoutes } from './modules/crm/routes.js';
 import { ledgerRoutes } from './modules/ledger/routes.js';
 import { opsRoutes } from './modules/ops/routes.js';
+
+declare module 'fastify' {
+  interface FastifyInstance {
+    /**
+     * Redis client backing the rate-limit store (ADR-010/011). `null` when
+     * REDIS_URL is unset (dev/test fall back to the in-process limiter).
+     * Closed by the onClose hook — graceful shutdown drains it.
+     */
+    redis: Redis | null;
+  }
+}
 
 export async function buildApp(options?: { logger?: boolean }): Promise<FastifyInstance> {
   const app = Fastify({
@@ -62,12 +76,69 @@ export async function buildApp(options?: { logger?: boolean }): Promise<FastifyI
   // verification, SSE, brute-force surfaces like login) tighten this further
   // per-route via `{ config: { rateLimit: { max, timeWindow } } }` route
   // options; the 429 response carries a `retry-after` header.
-  await app.register(rateLimit, {
+  // ADR-010/011: Redis-backed rate limiting when REDIS_URL is configured —
+  // multi-instance correctness (a per-process in-memory store defeats the
+  // cap behind a load balancer). Dev/test without REDIS_URL keep the
+  // in-memory store (hermetic tests, zero infrastructure). The client is
+  // closed by the onClose hook, so app.close() drains it cleanly.
+  let redisClient: Redis | null = null;
+  const rateLimitOptions: { max: number; timeWindow: string; redis?: Redis } = {
     max: 300,
     timeWindow: '1 minute',
+  };
+  if (env.REDIS_URL && env.REDIS_URL.length > 0) {
+    redisClient = new Redis(env.REDIS_URL, {
+      maxRetriesPerRequest: null,
+      enableReadyCheck: true,
+    });
+    redisClient.on('error', (err) => {
+      // Never crash the API on a Redis blip — log and let the plugin's
+      // store errors surface per-request (fail-visible, not fail-silent).
+      app.log.warn({ err }, 'Redis connection error (rate-limit store)');
+    });
+    rateLimitOptions.redis = redisClient;
+  }
+  app.decorate('redis', redisClient);
+  app.addHook('onClose', async () => {
+    await redisClient?.quit();
   });
 
+  await app.register(rateLimit, rateLimitOptions);
+
   app.setErrorHandler(globalErrorHandler);
+
+  // Liveness: the process is up. Readiness: dependencies reachable (DB, plus
+  // Redis when configured) — orchestrators gate traffic on /ready, not /health.
+  app.get('/health', async () => ({
+    status: 'ok',
+    service: 'aegis-fintech-api',
+    timestamp: new Date().toISOString(),
+  }));
+
+  app.get('/ready', async (_request, reply) => {
+    const checks: Record<string, 'ok' | 'fail'> = {};
+
+    try {
+      await db.execute(sql`SELECT 1`);
+      checks.database = 'ok';
+    } catch {
+      checks.database = 'fail';
+    }
+
+    if (redisClient) {
+      try {
+        const pong = await redisClient.ping();
+        checks.redis = pong === 'PONG' ? 'ok' : 'fail';
+      } catch {
+        checks.redis = 'fail';
+      }
+    }
+
+    const healthy = Object.values(checks).every((state) => state === 'ok');
+    return reply
+      .status(healthy ? 200 : 503)
+      .send({ status: healthy ? 'ok' : 'degraded', checks });
+  });
 
   app.get('/api/health', async () => ({
     status: 'ok',

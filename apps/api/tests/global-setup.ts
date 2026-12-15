@@ -15,6 +15,8 @@
 process.env.NODE_ENV ??= 'test';
 process.env.JWT_SECRET ??= 'aegis-integration-test-only-secret-not-used-in-production-0123456789';
 process.env.SEED_DEMO_DATA ??= 'true';
+// Hermetic rate limiting: empty REDIS_URL = in-process limiter store.
+process.env.REDIS_URL ??= '';
 
 export async function setup(): Promise<void> {
   const { seedDatabase } = await import('../src/db/seed.js');

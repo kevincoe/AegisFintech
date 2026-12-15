@@ -49,6 +49,12 @@ const EnvSchema = z.object({
   // No default in ANY environment (the study-case default secret is retired —
   // ADR-010). HS256 needs a >= 256-bit secret; 32 ASCII chars is the floor.
   JWT_SECRET: z.string().min(32, 'JWT_SECRET is mandatory and must be at least 32 characters'),
+  // ADR-010/011: Redis for the rate-limit store (+ future broker bridge).
+  // Mandatory in production (multi-instance correctness); optional in dev —
+  // unset falls back to the in-process limiter (hermetic tests).
+  REDIS_URL: isProduction
+    ? z.string().min(1, 'REDIS_URL is mandatory in production')
+    : z.string().optional(),
   CORS_ORIGIN: isProduction
     ? z.string().min(1, 'CORS_ORIGIN is mandatory in production (comma-separated allowlist)')
     : z.string().default('http://localhost:5173'),
