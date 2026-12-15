@@ -1,63 +1,29 @@
-import React, { useState } from 'react';
-import { Landmark, ShieldCheck } from 'lucide-react';
-import { apiRequest, setAuthToken } from '../../api/client.js';
-import type { User } from '../../types.js';
+import { useState } from 'react';
+import { Landmark, LogIn, ShieldCheck } from 'lucide-react';
+import { keycloakLogin } from '../../auth/keycloak.js';
 
 interface Props {
-  onAuthenticated: (message: string) => void;
   onError: (message: string) => void;
 }
 
-export function AuthScreen({ onAuthenticated, onError }: Props) {
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
-  const [loginEmail, setLoginEmail] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
-  const [regName, setRegName] = useState('');
-  const [regEmail, setRegEmail] = useState('');
-  const [regDoc, setRegDoc] = useState('');
-  const [regPassword, setRegPassword] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
+/**
+ * ADR-011: authentication is the IdP's job. The SPA offers a single sign-in
+ * action that starts the authorization-code + PKCE redirect to Keycloak —
+ * MFA, sessions, and password policy live there. The legacy email/password
+ * form (and the app-side register flow) are retired with the legacy auth
+ * removal (Phase 1c-4).
+ */
+export function AuthScreen({ onError }: Props) {
+  const [isRedirecting, setIsRedirecting] = useState(false);
 
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isSubmitting) return;
-    setIsSubmitting(true);
+  const handleSignIn = async () => {
+    if (isRedirecting) return;
+    setIsRedirecting(true);
     try {
-      const res = await apiRequest<{ token: string; user: User }>('/api/auth/login', {
-        method: 'POST',
-        body: { email: loginEmail, password: loginPassword },
-      });
-      setAuthToken(res.token);
-      onAuthenticated(`Welcome back, ${res.user.name}!`);
+      await keycloakLogin();
     } catch (err) {
-      onError((err as Error).message);
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleRegister = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isSubmitting) return;
-    setIsSubmitting(true);
-    try {
-      const res = await apiRequest<{ token: string; user: User }>('/api/auth/register', {
-        method: 'POST',
-        body: {
-          name: regName,
-          email: regEmail,
-          documentNumber: regDoc,
-          password: regPassword,
-        },
-      });
-      setAuthToken(res.token);
-      onAuthenticated(
-        `Account created for ${res.user.name}! Provisioned BRL, USD & EUR accounts.`
-      );
-    } catch (err) {
-      onError((err as Error).message);
-    } finally {
-      setIsSubmitting(false);
+      setIsRedirecting(false);
+      onError(`Could not reach the identity provider: ${(err as Error).message}`);
     }
   };
 
@@ -71,154 +37,27 @@ export function AuthScreen({ onAuthenticated, onError }: Props) {
           <div>
             <h1 className="text-xl font-bold tracking-tight text-white">Aegis FinTech</h1>
             <p className="text-xs text-slate-300">
-              Institutional Banking, FX & Stock Terminal
+              Institutional Banking, FX &amp; Stock Terminal
             </p>
           </div>
         </div>
 
-        {/* Mode Toggle */}
-        <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-950 p-1 mb-5 border border-slate-800">
-          <button
-            type="button"
-            onClick={() => setAuthMode('login')}
-            className={`rounded-md py-1.5 text-xs font-semibold transition cursor-pointer ${
-              authMode === 'login'
-                ? 'bg-slate-800 text-white shadow-xs'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            Sign In
-          </button>
-          <button
-            type="button"
-            onClick={() => setAuthMode('register')}
-            className={`rounded-md py-1.5 text-xs font-semibold transition cursor-pointer ${
-              authMode === 'register'
-                ? 'bg-slate-800 text-white shadow-xs'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            Create Account
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={handleSignIn}
+          disabled={isRedirecting}
+          className="w-full flex items-center justify-center gap-2 rounded-lg bg-emerald-500 py-2.5 text-sm font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 transition cursor-pointer"
+        >
+          <LogIn className="h-4 w-4" aria-hidden="true" />
+          {isRedirecting ? 'Redirecting to Identity Provider…' : 'Sign In'}
+        </button>
 
-        {authMode === 'login' ? (
-          <form onSubmit={handleLogin} className="space-y-4">
-            <div>
-              <label
-                htmlFor="login-email"
-                className="block text-xs font-medium text-slate-300 mb-1"
-              >
-                Email Address
-              </label>
-              <input
-                id="login-email"
-                type="email"
-                required
-                value={loginEmail}
-                onChange={(e) => setLoginEmail(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white focus:border-emerald-500 focus:outline-hidden"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="login-password"
-                className="block text-xs font-medium text-slate-300 mb-1"
-              >
-                Password
-              </label>
-              <input
-                id="login-password"
-                type="password"
-                required
-                value={loginPassword}
-                onChange={(e) => setLoginPassword(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white focus:border-emerald-500 focus:outline-hidden"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="w-full rounded-lg bg-emerald-500 py-2.5 text-sm font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 transition cursor-pointer"
-            >
-              {isSubmitting ? 'Authenticating...' : 'Access Institutional Platform'}
-            </button>
-          </form>
-        ) : (
-          <form onSubmit={handleRegister} className="space-y-3.5">
-            <div>
-              <label htmlFor="reg-name" className="block text-xs font-medium text-slate-300 mb-1">
-                Full Name
-              </label>
-              <input
-                id="reg-name"
-                type="text"
-                required
-                placeholder="Carlos Mendes"
-                value={regName}
-                onChange={(e) => setRegName(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white focus:border-emerald-500 focus:outline-hidden"
-              />
-            </div>
-            <div>
-              <label htmlFor="reg-email" className="block text-xs font-medium text-slate-300 mb-1">
-                Email Address
-              </label>
-              <input
-                id="reg-email"
-                type="email"
-                required
-                placeholder="carlos@aegis.bank"
-                value={regEmail}
-                onChange={(e) => setRegEmail(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white focus:border-emerald-500 focus:outline-hidden"
-              />
-            </div>
-            <div>
-              <label htmlFor="reg-doc" className="block text-xs font-medium text-slate-300 mb-1">
-                CPF / Tax Document (11–14 digits)
-              </label>
-              <input
-                id="reg-doc"
-                type="text"
-                required
-                placeholder="12345678901"
-                value={regDoc}
-                onChange={(e) => setRegDoc(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm font-mono text-white focus:border-emerald-500 focus:outline-hidden"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="reg-password"
-                className="block text-xs font-medium text-slate-300 mb-1"
-              >
-                Password
-              </label>
-              <input
-                id="reg-password"
-                type="password"
-                required
-                value={regPassword}
-                onChange={(e) => setRegPassword(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white focus:border-emerald-500 focus:outline-hidden"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="w-full rounded-lg bg-emerald-500 py-2.5 text-sm font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 transition cursor-pointer"
-            >
-              {isSubmitting ? 'Provisioning Accounts...' : 'Open Multi-Currency Account'}
-            </button>
-          </form>
-        )}
-
-        <div className="mt-5 flex items-center gap-2 border-t border-slate-800 pt-4 text-[11px] text-slate-300">
+        <div className="mt-5 flex items-start gap-2 border-t border-slate-800 pt-4 text-[11px] text-slate-300">
           <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
           <span>
-            Protected by scrypt password hashing, HTTP-only session cookies, and anti-IDOR boundary
-            guards.
+            Authentication, MFA &amp; sessions are managed by the Aegis Identity
+            Provider (OpenID Connect, authorization-code + PKCE). Your banking
+            data stays in Aegis.
           </span>
         </div>
       </div>

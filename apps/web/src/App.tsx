@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { CurrencyCode } from '@aegis/shared';
 import { apiRequest, setAuthToken } from './api/client.js';
+import { keycloakLogout } from './auth/keycloak.js';
 import { AppShell } from './components/AppShell.js';
 import { ToastBanner } from './components/ToastBanner.js';
 import { AuthScreen } from './features/auth/AuthScreen.js';
@@ -212,22 +213,19 @@ export function App() {
   // Session Handlers
   // ============================================================================
   const handleLogout = async () => {
-    await apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    // ADR-011: session revocation is the IdP's job — clear local state, then
+    // end the Keycloak session (the end-session redirect reloads the app
+    // unauthenticated). The legacy jti-blocklist logout is retired with the
+    // legacy auth path (Phase 1c-4).
     setAuthToken(null);
     queryClient.clear();
+    await keycloakLogout().catch(() => {});
   };
 
   if (!isAuthenticated) {
     return (
       <>
-        <AuthScreen
-          onAuthenticated={async (msg) => {
-            await queryClient.invalidateQueries({ queryKey: ['auth-me'] });
-            refreshAllFinancialData();
-            showToast('success', msg);
-          }}
-          onError={(msg) => showToast('error', msg)}
-        />
+        <AuthScreen onError={(msg) => showToast('error', msg)} />
         <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
       </>
     );

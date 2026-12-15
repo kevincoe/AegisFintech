@@ -106,27 +106,47 @@ async function findClient(clientId) {
 }
 
 async function ensureSpaClient() {
-  if (await findClient(SPA_CLIENT)) {
-    console.log(`SPA client '${SPA_CLIENT}' already exists.`);
+  // Redirect URIs must cover BOTH the bare origin (keycloak-js login/logout
+  // default redirect) and any path under it — Keycloak's `/*` wildcard does
+  // NOT match the bare origin. Idempotent: the representation is re-asserted
+  // on every run (PUT merges), so config drift self-heals.
+  const representation = {
+    clientId: SPA_CLIENT,
+    name: 'Aegis Web SPA',
+    enabled: true,
+    protocol: 'openid-connect',
+    publicClient: true,
+    standardFlowEnabled: true,
+    directAccessGrantsEnabled: false,
+    redirectUris: [
+      'http://localhost:5173',
+      'http://localhost:5173/*',
+      'http://localhost:4173',
+      'http://localhost:4173/*',
+    ],
+    webOrigins: ['http://localhost:5173', 'http://localhost:4173'],
+    attributes: {
+      'pkce.code.challenge.method': 'S256',
+      'post.logout.redirect.uris': 'http://localhost:5173/*',
+    },
+  };
+
+  const existing = await findClient(SPA_CLIENT);
+  if (existing) {
+    const updated = await kc(`/admin/realms/${REALM}/clients/${existing.id}`, {
+      method: 'PUT',
+      body: JSON.stringify(representation),
+    });
+    if (!updated.ok) {
+      throw new Error(`SPA client update failed (${updated.status}): ${await updated.text()}`);
+    }
+    console.log(`SPA client '${SPA_CLIENT}' updated (redirect URIs re-asserted).`);
     return;
   }
+
   const created = await kc(`/admin/realms/${REALM}/clients`, {
     method: 'POST',
-    body: JSON.stringify({
-      clientId: SPA_CLIENT,
-      name: 'Aegis Web SPA',
-      enabled: true,
-      protocol: 'openid-connect',
-      publicClient: true,
-      standardFlowEnabled: true,
-      directAccessGrantsEnabled: false,
-      redirectUris: ['http://localhost:5173/*', 'http://localhost:4173/*'],
-      webOrigins: ['http://localhost:5173', 'http://localhost:4173'],
-      attributes: {
-        'pkce.code.challenge.method': 'S256',
-        'post.logout.redirect.uris': 'http://localhost:5173/*',
-      },
-    }),
+    body: JSON.stringify(representation),
   });
   if (!created.ok) {
     throw new Error(`SPA client failed (${created.status}): ${await created.text()}`);
