@@ -7,6 +7,7 @@ import { startMarketTicker, stopMarketTicker } from './modules/market/engine.js'
 import { runReconciliation } from './domain/reconciliation/reconcile.js';
 import { sweepExpiredComplianceHolds } from './modules/trading/hold-expiry.js';
 import { relayOutboxEvents } from './domain/outbox/relay.js';
+import { closeOutboxEventPublisher } from './domain/outbox/publisher.js';
 import { purgeExpiredIdempotencyRecords, purgeExpiredRevocations } from './core/retention.js';
 
 /**
@@ -98,6 +99,7 @@ async function shutdown(signal: string): Promise<void> {
 
   try {
     await app?.close(); // drains in-flight requests; onClose hooks close Redis
+    await closeOutboxEventPublisher(); // closes the outbox broker bridge
     await queryClient.end(); // closes the PostgreSQL pool
     console.log('✅ Graceful shutdown complete.');
     process.exit(0);

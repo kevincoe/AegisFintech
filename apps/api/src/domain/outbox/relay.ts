@@ -1,6 +1,7 @@
 import { and, asc, eq, isNull } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import { outboxEvents } from '../../db/schema.js';
+import { getOutboxEventPublisher } from './publisher.js';
 
 /**
  * ADR-009 — Transactional Outbox Relay.
@@ -13,9 +14,12 @@ import { outboxEvents } from '../../db/schema.js';
  *
  * Delivery semantics are honestly AT-LEAST-ONCE: a crash between fan-out and
  * the published-mark redelivers. Consumers must therefore be idempotent
- * (dedupe on event id) — the same discipline brokers demand. Production would
- * swap the poller for CDC (Debezium tailing the WAL) or a broker bridge; the
- * pattern that matters — atomic write + idempotent consumption — is identical.
+ * (dedupe on event id) — the same discipline brokers demand. ADR-010: the
+ * broker bridge seam (Redis Streams first implementation; Debezium/Kafka CDC
+ * the documented production path) publishes each event to a durable external
+ * stream — and the published-mark only happens AFTER the bridge accepted the
+ * event, so a broker outage redelivers instead of losing. The pattern that
+ * matters — atomic write + idempotent consumption — is identical.
  */
 export type OutboxEvent = typeof outboxEvents.$inferSelect;
 export type OutboxListener = (event: OutboxEvent) => void | Promise<void>;
@@ -44,6 +48,16 @@ export async function relayOutboxEvents(batchSize = 100): Promise<number> {
       } catch {
         // A failing consumer must never stall the relay for the others
       }
+    }
+
+    // Broker bridge (ADR-010): when an external publisher is configured, the
+    // event must reach it BEFORE the published-mark. A failed publish leaves
+    // the row unpublished for redelivery on the next interval — at-least-once
+    // is preserved end to end (in-process consumers dedupe on event id).
+    try {
+      await getOutboxEventPublisher().publish(event);
+    } catch {
+      continue;
     }
 
     // Guarded mark-published: concurrent relays cannot double-publish the same row
