@@ -295,11 +295,6 @@ async function seedDemoCustomers(): Promise<void> {
       .limit(1);
 
     if (existingAlice) {
-      // ADR-011: the ops surface is role-gated — the fixture "advisor" carries
-      // the staff ops role (the legacy auth path reads users.role per request).
-      // Idempotent on every seed run.
-      await tx.update(users).set({ role: 'ops' }).where(eq(users.id, existingAlice.id));
-
       const [existingBob] = await tx
         .select()
         .from(users)
@@ -312,27 +307,23 @@ async function seedDemoCustomers(): Promise<void> {
     }
 
     // 4. Create demo fixture customer 1: Alice Silva (primary fixture account)
+    // ADR-011: no local password — the fixture identities authenticate through
+    // Keycloak (realm roles carry staff privileges; alice gets `ops` there).
     const { user: alice } = await createUserWithAccounts(tx, {
       name: 'Alice Silva',
       email: 'alice@aegis.bank',
       documentNumber: '11122233344',
-      password: 'password123',
       accountPrefix: '1001-1',
       welcomeBrlCents: 5_000_000, // R$ 50.000,00
       welcomeUsdCents: 350_000, // US$ 3,500.00
       welcomeEurCents: 120_000, // € 1.200,00
     });
 
-    // ADR-011: fixture advisor carries the staff ops role (ops surface is
-    // role-gated; legacy tokens read the users.role column per request).
-    await tx.update(users).set({ role: 'ops' }).where(eq(users.id, alice.id));
-
     // 5. Create demo fixture customer 2: Bob Santos (counterparty fixture)
     const { user: bob } = await createUserWithAccounts(tx, {
       name: 'Bob Santos',
       email: 'bob@aegis.bank',
       documentNumber: '55566677788',
-      password: 'password123',
       accountPrefix: '1002-9',
       welcomeBrlCents: 1_800_000, // R$ 18.000,00
       welcomeUsdCents: 150_000, // US$ 1,500.00

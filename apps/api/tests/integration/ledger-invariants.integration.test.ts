@@ -1,9 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
-import { buildApp } from '../../src/app.js';
-import { db, queryClient } from '../../src/db/index.js';
+import { createOidcSuiteContext, type OidcSuiteContext } from '../helpers/oidc-suite.js';
 import { accounts } from '../../src/db/schema.js';
 import { postLedgerTransaction } from '../../src/domain/ledger/post-ledger-transaction.js';
 import { reverseLedgerTransaction } from '../../src/domain/ledger/reverse-ledger-transaction.js';
@@ -19,7 +18,10 @@ import { purgeExpiredIdempotencyRecords } from '../../src/core/retention.js';
  * global zero-sum invariant is preserved for the whole suite.
  */
 describe('Aegis FinTech — ADR-005 Storage-Layer Invariants & Reversals', () => {
+  let ctx: OidcSuiteContext;
   let app: FastifyInstance;
+  let db: OidcSuiteContext['db'];
+  let queryClient: OidcSuiteContext['queryClient'];
   let ownerToken = '';
   let ownerUserId = '';
   let outsiderToken = '';
@@ -30,7 +32,6 @@ describe('Aegis FinTech — ADR-005 Storage-Layer Invariants & Reversals', () =>
 
   // Unique per run — no collision with the parallel banking-and-market suite
   const rand = randomBytes(4).toString('hex');
-  const randDocNum = String(parseInt(rand.slice(0, 6), 16)).padStart(8, '0');
 
   async function expectSqlState(run: () => Promise<unknown>, sqlState: string): Promise<void> {
     try {
@@ -55,35 +56,32 @@ describe('Aegis FinTech — ADR-005 Storage-Layer Invariants & Reversals', () =>
   }
 
   beforeAll(async () => {
-    app = await buildApp({ logger: false });
-    await app.ready();
+    ctx = await createOidcSuiteContext();
+    app = ctx.app;
+    db = ctx.db;
+    queryClient = ctx.queryClient;
 
-    const ownerRes = await app.inject({
-      method: 'POST',
-      url: '/api/auth/register',
-      payload: {
-        name: 'Storage Invariant Owner',
-        email: `owner.invariants.${rand}@aegis.bank`,
-        documentNumber: `933${randDocNum}`,
-        password: 'password123',
-      },
+    // ADR-011: OIDC identities — the first authenticated request
+    // JIT-provisions each bank profile (accounts + welcome capital).
+    ownerToken = await ctx.mintToken({
+      sub: randomUUID(),
+      email: `owner.invariants.${rand}@aegis.bank`,
+      name: 'Storage Invariant Owner',
     });
-    expect(ownerRes.statusCode).toBe(201);
-    ownerToken = ownerRes.json().token;
-    ownerUserId = ownerRes.json().user.id;
+    await ctx.activate(ownerToken);
+    const ownerMe = await app.inject({
+      method: 'GET',
+      url: '/api/auth/me',
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    ownerUserId = ownerMe.json().user.id;
 
-    const outsiderRes = await app.inject({
-      method: 'POST',
-      url: '/api/auth/register',
-      payload: {
-        name: 'Storage Invariant Outsider',
-        email: `outsider.invariants.${rand}@aegis.bank`,
-        documentNumber: `944${randDocNum}`,
-        password: 'password123',
-      },
+    outsiderToken = await ctx.mintToken({
+      sub: randomUUID(),
+      email: `outsider.invariants.${rand}@aegis.bank`,
+      name: 'Storage Invariant Outsider',
     });
-    expect(outsiderRes.statusCode).toBe(201);
-    outsiderToken = outsiderRes.json().token;
+    await ctx.activate(outsiderToken);
 
     const [ownerBrl] = await db
       .select()
@@ -107,8 +105,7 @@ describe('Aegis FinTech — ADR-005 Storage-Layer Invariants & Reversals', () =>
   });
 
   afterAll(async () => {
-    await app.close();
-    await queryClient.end();
+    await ctx?.close();
   });
 
   it('1. Fixture: a balanced treasury→owner transaction commits through every deferred trigger', async () => {
@@ -377,30 +374,11 @@ describe('Aegis FinTech — ADR-005 Storage-Layer Invariants & Reversals', () =>
     `);
   });
 
-  it('14. Logout genuinely revokes the token (jti blocklist)', async () => {
-    const meRes = await app.inject({
-      method: 'GET',
-      url: '/api/auth/me',
-      headers: { authorization: `Bearer ${outsiderToken}` },
-    });
-    expect(meRes.statusCode).toBe(200);
+  // ADR-011: the "logout revokes the token (jti blocklist)" test was retired
+  // with the legacy auth path — session revocation is the IdP's job (Keycloak
+  // end-session / token lifetime); there is no app-side revocation surface.
 
-    const logoutRes = await app.inject({
-      method: 'POST',
-      url: '/api/auth/logout',
-      headers: { authorization: `Bearer ${outsiderToken}` },
-    });
-    expect(logoutRes.statusCode).toBe(200);
-
-    const afterRes = await app.inject({
-      method: 'GET',
-      url: '/api/auth/me',
-      headers: { authorization: `Bearer ${outsiderToken}` },
-    });
-    expect(afterRes.statusCode).toBe(401);
-  });
-
-  it('15. The global zero-sum invariant still holds after every probe and reversal', async () => {
+  it('14. The global zero-sum invariant still holds after every probe and reversal', async () => {
     const rows = (await db.execute(sql`
       SELECT
         currency,

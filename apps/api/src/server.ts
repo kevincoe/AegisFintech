@@ -8,11 +8,12 @@ import { runReconciliation } from './domain/reconciliation/reconcile.js';
 import { sweepExpiredComplianceHolds } from './modules/trading/hold-expiry.js';
 import { relayOutboxEvents } from './domain/outbox/relay.js';
 import { closeOutboxEventPublisher } from './domain/outbox/publisher.js';
-import { purgeExpiredIdempotencyRecords, purgeExpiredRevocations } from './core/retention.js';
+import { purgeExpiredIdempotencyRecords } from './core/retention.js';
 
 /**
  * ADR-005: hourly retention sweep — idempotency keys honor a finite window
- * (IDEMPOTENCY_TTL_HOURS) and stale revocation records are purged.
+ * (IDEMPOTENCY_TTL_HOURS). (ADR-011: the revocation sweep went with the
+ * legacy jti blocklist — OIDC session revocation is the IdP's job.)
  */
 function runRetentionSweep(): void {
   purgeExpiredIdempotencyRecords()
@@ -22,8 +23,6 @@ function runRetentionSweep(): void {
       }
     })
     .catch((err) => console.error('❌ Idempotency retention sweep failed:', err));
-
-  purgeExpiredRevocations().catch((err) => console.error('❌ Revocation retention sweep failed:', err));
 }
 
 /**

@@ -268,8 +268,10 @@ async function main() {
   await ensureSpaClient();
   await ensureTestClient();
 
+  // Dev fixture users (opt-in). Alice carries the `ops` realm role — the
+  // fixture staff identity for ops-surface smoke (AGENTS.md Zone 1).
   if (DEMO_USERS) {
-    await ensureFixtureUser('alice@aegis.bank', 'Alice Silva', 'password123', ['advisor']);
+    await ensureFixtureUser('alice@aegis.bank', 'Alice Silva', 'password123', ['advisor', 'ops']);
     await ensureFixtureUser('bob@aegis.bank', 'Bob Santos', 'password123', []);
     console.log('Dev fixture users ensured (alice/bob).');
   }

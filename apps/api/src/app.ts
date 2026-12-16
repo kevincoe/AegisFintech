@@ -3,7 +3,6 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { Redis } from 'ioredis';
 import cors from '@fastify/cors';
-import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
 import { env } from './config/env.js';
 import { db } from './db/index.js';
@@ -66,9 +65,8 @@ export async function buildApp(options?: { logger?: boolean }): Promise<FastifyI
     credentials: true,
   });
 
-  await app.register(cookie, {
-    secret: env.JWT_SECRET,
-  });
+  // Note: the @fastify/cookie registration was retired with the legacy auth
+  // path (ADR-011) — the IdP owns sessions; nothing sets app cookies anymore.
 
   // CodeQL js/missing-rate-limiting (alerts #7/#8) — global per-IP rate limit.
   // A banking API is a DoS target: every handler that touches PostgreSQL gets

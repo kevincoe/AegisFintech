@@ -1,10 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
-import { buildApp } from '../../src/app.js';
-import { db, queryClient } from '../../src/db/index.js';
-import { accounts, users } from '../../src/db/schema.js';
+import { createOidcSuiteContext, type OidcSuiteContext } from '../helpers/oidc-suite.js';
+import { accounts } from '../../src/db/schema.js';
 import { postLedgerTransaction } from '../../src/domain/ledger/post-ledger-transaction.js';
 import { balanceAsOf } from '../../src/domain/ledger/balance-as-of.js';
 import { runReconciliation } from '../../src/domain/reconciliation/reconcile.js';
@@ -18,7 +17,9 @@ import { runReconciliation } from '../../src/domain/reconciliation/reconcile.js'
  * detects, records, and resolves materialized-balance drift.
  */
 describe('Aegis FinTech — ADR-006 Bitemporal Ledger & Reconciliation', () => {
+  let ctx: OidcSuiteContext;
   let app: FastifyInstance;
+  let db: OidcSuiteContext['db'];
   let token = '';
   let userId = '';
   let userBrlAccountId = '';
@@ -26,28 +27,28 @@ describe('Aegis FinTech — ADR-006 Bitemporal Ledger & Reconciliation', () => {
   let balanceBeforeFixture = 0;
 
   const rand = randomBytes(4).toString('hex');
-  const randDocNum = String(parseInt(rand.slice(0, 6), 16)).padStart(8, '0');
 
   beforeAll(async () => {
-    app = await buildApp({ logger: false });
-    await app.ready();
+    ctx = await createOidcSuiteContext();
+    app = ctx.app;
+    db = ctx.db;
 
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/auth/register',
-      payload: {
-        name: 'Reconciliation Auditor',
-        email: `recon.auditor.${rand}@aegis.bank`,
-        documentNumber: `955${randDocNum}`,
-        password: 'password123',
-      },
+    // ADR-011: OIDC identity — the first authenticated request JIT-provisions
+    // the bank profile. The reconciliation surface is role-gated, so this
+    // fixture identity carries the `ops` realm role.
+    token = await ctx.mintToken({
+      sub: randomUUID(),
+      email: `recon.auditor.${rand}@aegis.bank`,
+      name: 'Reconciliation Auditor',
+      roles: ['ops'],
     });
-    expect(res.statusCode).toBe(201);
-    token = res.json().token;
-    userId = res.json().user.id;
-    // ADR-011: the ops surface is role-gated — promote this fixture user to
-    // the staff ops role (the legacy auth path reads users.role per request).
-    await db.update(users).set({ role: 'ops' }).where(eq(users.id, userId));
+    await ctx.activate(token);
+    const meRes = await app.inject({
+      method: 'GET',
+      url: '/api/auth/me',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    userId = meRes.json().user.id;
 
     const [userBrl] = await db
       .select()
@@ -91,8 +92,7 @@ describe('Aegis FinTech — ADR-006 Bitemporal Ledger & Reconciliation', () => {
   });
 
   afterAll(async () => {
-    await app.close();
-    await queryClient.end();
+    await ctx?.close();
   });
 
   it('1. Clean baseline: reconciliation folds match materialized balances (0 open breaks)', async () => {

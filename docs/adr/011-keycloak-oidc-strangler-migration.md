@@ -128,6 +128,31 @@ Terraform/ops provisioning.
 | Step | Scope | State |
 |------|-------|-------|
 | 1c-1 | Keycloak compose service + idempotent realm bootstrap + env | done |
-| 1c-2 | Resource server (JWKS), dual-accept, JIT provisioning, role gating | done (this ADR) |
-| 1c-3 | SPA: keycloak-js authorization-code + PKCE S256 | pending |
-| 1c-4 | Legacy removal: signJwt/verifyJwt/scrypt, `revoked_jtis`, app login/register; logout → IdP end-session | pending |
+| 1c-2 | Resource server (JWKS), dual-accept, JIT provisioning, role gating | done |
+| 1c-3 | SPA: keycloak-js authorization-code + PKCE S256 | done |
+| 1c-4 | Legacy removal: signJwt/verifyJwt/scrypt, `revoked_jtis`, app login/register; logout → IdP end-session | done |
+
+## Legacy retirement (1c-4)
+
+The dual-accept window closed in one commit. Removed wholesale:
+
+- HS256 `signJwt`/`verifyJwt` and scrypt `hashPassword`/`verifyPassword` — no
+  shared secret and no hand-rolled password crypto exists anymore.
+- The jti blocklist (`revoked_jtis` table, its retention sweep, and the
+  logout route's revocation write). Session revocation is the IdP's.
+- App-side `/api/auth/login`, `/api/auth/register`, `/api/auth/logout` — only
+  `/api/auth/me` (session introspection) remains. Brute-force protection on
+  the credential surface is the IdP's (Keycloak lockouts); the API's rate-limit
+  budgets cover the expensive business surface.
+- `JWT_SECRET` env var (the fail-fast constitution's mandatory secret is moot
+  — there is nothing left to sign), `@fastify/cookie` (nothing sets cookies),
+  the `users.password_hash` + `users.role` columns (IdP owns credentials;
+  roles live in `realm_access`), and the shared register/login zod schemas.
+- Migrations are idempotent drops: `DROP TABLE IF EXISTS revoked_jtis`,
+  `DROP COLUMN IF EXISTS password_hash` / `role`.
+
+Test infrastructure note: the suites are fully OIDC-native. A per-file
+setupFile (`tests/setup-oidc.ts`) starts the local test issuer and pins
+`KEYCLOAK_URL` BEFORE the test module graph evaluates — load-bearing, because
+`env.ts` parses once per module registry and statically-imported src modules
+must see the issuer URL.

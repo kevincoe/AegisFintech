@@ -46,9 +46,9 @@ const EnvSchema = z.object({
         .string()
         .url('DATABASE_URL must be a valid PostgreSQL connection string')
         .default('postgresql://aegis:aegis_dev_password@localhost:5432/aegis_fintech'),
-  // No default in ANY environment (the study-case default secret is retired —
-  // ADR-010). HS256 needs a >= 256-bit secret; 32 ASCII chars is the floor.
-  JWT_SECRET: z.string().min(32, 'JWT_SECRET is mandatory and must be at least 32 characters'),
+  // ADR-011: no JWT signing secret — the IdP owns signing; the API verifies
+  // via JWKS (RS256). The hand-rolled HS256 secret was retired with the
+  // legacy auth path.
   // ADR-010/011: Redis for the rate-limit store (+ future broker bridge).
   // Mandatory in production (multi-instance correctness); optional in dev —
   // unset falls back to the in-process limiter (hermetic tests).

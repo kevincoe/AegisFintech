@@ -9,28 +9,11 @@ export const PositiveCentsSchema = z
   .positive('Amount must be greater than zero')
   .max(10_000_000_000, 'Amount exceeds maximum single transaction limit');
 
-// ============================================================================
-// 1. Auth Schemas
-// ============================================================================
-export const RegisterInputSchema = z.object({
-  name: z.string().trim().min(2, 'Name must have at least 2 characters').max(100),
-  email: z.string().trim().email('Invalid email address').toLowerCase(),
-  documentNumber: z
-    .string()
-    .trim()
-    .regex(/^\d{11,14}$/, 'Document number (CPF/CNPJ) must be 11 to 14 digits'),
-  password: z.string().min(8, 'Password must be at least 8 characters').max(72),
-});
-export type RegisterInput = z.infer<typeof RegisterInputSchema>;
-
-export const LoginInputSchema = z.object({
-  email: z.string().trim().email('Invalid email address').toLowerCase(),
-  password: z.string().min(1, 'Password is required'),
-});
-export type LoginInput = z.infer<typeof LoginInputSchema>;
+// ADR-011: the auth input schemas (register/login) are retired — the IdP owns
+// the credential surface; the app no longer accepts credentials.
 
 // ============================================================================
-// 2. Transfers & Bill Payment Schemas
+// 1. Transfers & Bill Payment Schemas
 // ============================================================================
 export const P2PTransferInputSchema = z.object({
   recipientIdentifier: z
@@ -55,7 +38,7 @@ export const BillPaymentInputSchema = z.object({
 export type BillPaymentInput = z.infer<typeof BillPaymentInputSchema>;
 
 // ============================================================================
-// 3. Savings & Fixed-Income (CDB / Yield Vaults) Schemas
+// 2. Savings & Fixed-Income (CDB / Yield Vaults) Schemas
 // ============================================================================
 export const SAVINGS_PRODUCTS = [
   'EMERGENCY_VAULT_100_CDI',
@@ -78,7 +61,7 @@ export const SavingsVaultMoveInputSchema = z.object({
 export type SavingsVaultMoveInput = z.infer<typeof SavingsVaultMoveInputSchema>;
 
 // ============================================================================
-// 4. FX Currency Exchange Schemas
+// 3. FX Currency Exchange Schemas
 // ============================================================================
 export const FxQuoteQuerySchema = z
   .object({
@@ -96,7 +79,7 @@ export const FxExchangeInputSchema = FxQuoteQuerySchema;
 export type FxExchangeInput = z.infer<typeof FxExchangeInputSchema>;
 
 // ============================================================================
-// 5. Stock Market & Trading Order Schemas
+// 4. Stock Market & Trading Order Schemas
 // ============================================================================
 export const ORDER_SIDES = ['BUY', 'SELL'] as const;
 export type OrderSide = (typeof ORDER_SIDES)[number];
@@ -133,7 +116,7 @@ export const PlaceOrderInputSchema = z
 export type PlaceOrderInput = z.infer<typeof PlaceOrderInputSchema>;
 
 // ============================================================================
-// 6. CRM, Investor Suitability & Pre-Trade Compliance Schemas
+// 5. CRM, Investor Suitability & Pre-Trade Compliance Schemas
 // ============================================================================
 export const KYC_TIERS = [
   'TIER_0_UNVERIFIED',

@@ -19,15 +19,11 @@ export async function ensureSchema(): Promise<void> {
       name VARCHAR(120) NOT NULL,
       email VARCHAR(160) NOT NULL,
       -- ADR-011: nullable — OIDC-provisioned users arrive without a document
-      -- number or local password (the IdP owns credentials; the document
-      -- number is collected via onboarding/complete — Phase 2 KYC).
+      -- number (collected via onboarding/complete — Phase 2 KYC). Local
+      -- passwords are gone entirely: the IdP owns credentials.
       document_number VARCHAR(20),
-      password_hash TEXT,
       -- ADR-011: IdP subject (Keycloak sub) — unique when set.
       external_id VARCHAR(64),
-      -- ADR-011: legacy staff role (NULL = customer); OIDC identities carry
-      -- roles in realm_access instead.
-      role VARCHAR(20),
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     CREATE UNIQUE INDEX IF NOT EXISTS users_email_idx ON users (email);
@@ -472,12 +468,9 @@ CREATE TRIGGER ledger_entries_no_delete BEFORE DELETE ON ledger_entries
     CREATE TRIGGER ledger_entries_no_truncate BEFORE TRUNCATE ON ledger_entries
       FOR EACH STATEMENT EXECUTE FUNCTION aegis_reject_ledger_mutation();
 
-    -- JWT revocation list (ADR-005: logout genuinely invalidates the presented token)
-    CREATE TABLE IF NOT EXISTS revoked_jtis (
-      jti VARCHAR(64) PRIMARY KEY,
-      user_id UUID REFERENCES users(id) ON DELETE CASCADE,
-      revoked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
+    -- ADR-011: the legacy jti blocklist is retired — OIDC session revocation
+    -- is the IdP's job (end-session / token lifetime). Drop where present.
+    DROP TABLE IF EXISTS revoked_jtis;
   `);
 
     // ==========================================================================
@@ -582,22 +575,22 @@ CREATE TRIGGER ledger_entries_no_delete BEFORE DELETE ON ledger_entries
   `);
 
   // ==========================================================================
-  // ADR-011 — OIDC Identity (Keycloak Strangler Migration)
+  // ADR-011 — OIDC Identity (Keycloak) + legacy auth retirement
   //
-  // users grows two columns and two relaxations, idempotently:
+  // users converges on the IdP-linked shape, idempotently:
   //   external_id — the IdP subject (Keycloak `sub`), the stable link between
   //                 the OIDC identity and the bank profile (unique when set)
-  //   role        — legacy staff role (NULL = customer); OIDC identities carry
-  //                 roles in realm_access instead
-  //   document_number / password_hash become NULLABLE: OIDC-provisioned users
-  //                 arrive without them. Legacy rows keep their values; the
-  //                 NOT NULL relaxation is a no-op for them.
+  //   document_number becomes NULLABLE: OIDC-provisioned users arrive without
+  //                 it (collected via onboarding/complete — Phase 2 KYC)
+  //   password_hash / role are DROPPED: local credentials and the legacy
+  //                 staff-role column retire with the legacy auth path — the
+  //                 IdP owns credentials; realm_access carries roles
   // ==========================================================================
   await tx.execute(sql`
     ALTER TABLE users ADD COLUMN IF NOT EXISTS external_id VARCHAR(64);
-    ALTER TABLE users ADD COLUMN IF NOT EXISTS role VARCHAR(20);
     ALTER TABLE users ALTER COLUMN document_number DROP NOT NULL;
-    ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL;
+    ALTER TABLE users DROP COLUMN IF EXISTS password_hash;
+    ALTER TABLE users DROP COLUMN IF EXISTS role;
     CREATE UNIQUE INDEX IF NOT EXISTS users_external_id_idx ON users (external_id);
   `);
   });

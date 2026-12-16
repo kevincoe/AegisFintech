@@ -1,13 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
+import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
-import { buildApp } from '../../src/app.js';
-import { db, queryClient } from '../../src/db/index.js';
+import { createOidcSuiteContext, type OidcSuiteContext } from '../helpers/oidc-suite.js';
 import { setPriceDeterministically } from '../helpers/market.js';
 import { accrueVaultYield } from '../../src/modules/savings/routes.js';
 
 describe('Aegis FinTech — Real PostgreSQL Integration & Concurrency Suite', () => {
+  let ctx: OidcSuiteContext;
   let app: FastifyInstance;
+  let db: OidcSuiteContext['db'];
   let userAToken = '';
   let userBToken = '';
   let userBEmail = '';
@@ -15,44 +17,32 @@ describe('Aegis FinTech — Real PostgreSQL Integration & Concurrency Suite', ()
   const runSuffix = Date.now().toString().slice(-6);
 
   beforeAll(async () => {
-    app = await buildApp({ logger: false });
-    await app.ready();
+    ctx = await createOidcSuiteContext();
+    app = ctx.app;
+    db = ctx.db;
   });
 
   afterAll(async () => {
-    await app.close();
-    await queryClient.end();
+    await ctx?.close();
   });
 
-  it('1. Registers two isolated users and provisions multi-currency accounts via Double-Entry Ledger', async () => {
-    const resA = await app.inject({
-      method: 'POST',
-      url: '/api/auth/register',
-      payload: {
-        name: 'Test Trader Alpha',
-        email: `alpha.${runSuffix}@aegis.bank`,
-        documentNumber: `91111${runSuffix}`,
-        password: 'password123',
-      },
+  it('1. JIT-provisions two isolated OIDC identities with multi-currency accounts via Double-Entry Ledger', async () => {
+    // ADR-011: OIDC identities — the first authenticated request JIT-provisions
+    // each bank profile (accounts + welcome capital via Double-Entry Ledger).
+    userAToken = await ctx.mintToken({
+      sub: randomUUID(),
+      email: `alpha.${runSuffix}@aegis.bank`,
+      name: 'Test Trader Alpha',
     });
-    expect(resA.statusCode).toBe(201);
-    const bodyA = resA.json();
-    userAToken = bodyA.token;
+    await ctx.activate(userAToken);
 
-    const resB = await app.inject({
-      method: 'POST',
-      url: '/api/auth/register',
-      payload: {
-        name: 'Test Trader Beta',
-        email: `beta.${runSuffix}@aegis.bank`,
-        documentNumber: `92222${runSuffix}`,
-        password: 'password123',
-      },
+    userBToken = await ctx.mintToken({
+      sub: randomUUID(),
+      email: `beta.${runSuffix}@aegis.bank`,
+      name: 'Test Trader Beta',
     });
-    expect(resB.statusCode).toBe(201);
-    const bodyB = resB.json();
-    userBToken = bodyB.token;
-    userBEmail = bodyB.user.email;
+    await ctx.activate(userBToken);
+    userBEmail = `beta.${runSuffix}@aegis.bank`;
 
     // Verify Alpha's initial welcome balances (R$ 25.000,00 BRL, US$ 2,000.00 USD, € 500,00 EUR)
     const summaryRes = await app.inject({

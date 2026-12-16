@@ -9,7 +9,6 @@ import {
   users,
 } from '../../db/schema.js';
 import { AppError } from '../../core/errors.js';
-import { hashPassword } from '../../core/auth.js';
 import { postLedgerTransaction } from '../ledger/post-ledger-transaction.js';
 import { getOrCreateSystemAccount } from '../ledger/system-accounts.js';
 
@@ -18,11 +17,11 @@ import { getOrCreateSystemAccount } from '../ledger/system-accounts.js';
  * and credits an initial welcome capital from the System Treasury so they can immediately
  * practice transfers, FX conversions, savings, and stock trading.
  *
- * ADR-011: `documentNumber` and `password` are OPTIONAL — OIDC-provisioned
- * identities (JIT on first Keycloak login) carry neither: the IdP owns
- * credentials, and the document number is collected later via the
- * onboarding/complete endpoint (Phase 2 KYC). `externalId` ties the row to
- * the IdP subject (Keycloak `sub`).
+ * ADR-011: `documentNumber` is OPTIONAL — OIDC-provisioned identities
+ * (JIT on first Keycloak login) arrive without one: it is collected later
+ * via the onboarding/complete endpoint (Phase 2 KYC). `externalId` ties the
+ * row to the IdP subject (Keycloak `sub`). Local passwords are gone entirely
+ * — the IdP owns credentials.
  *
  * Lives in the domain layer (moved from modules/auth/routes.ts in ADR-011)
  * so the core OIDC provisioning path can reuse it without a
@@ -34,7 +33,6 @@ export async function createUserWithAccounts(
     name: string;
     email: string;
     documentNumber?: string;
-    password?: string;
     externalId?: string;
     accountPrefix?: string;
     welcomeBrlCents?: number;
@@ -64,15 +62,12 @@ export async function createUserWithAccounts(
     }
   }
 
-  const passwordHash = input.password ? await hashPassword(input.password) : null;
-
   const [user] = await tx
     .insert(users)
     .values({
       name: input.name,
       email: input.email,
       documentNumber: input.documentNumber ?? null,
-      passwordHash,
       externalId: input.externalId ?? null,
     })
     .returning();

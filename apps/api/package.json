@@ -16,7 +16,6 @@
   },
   "dependencies": {
     "@aegis/shared": "*",
-    "@fastify/cookie": "^11.0.2",
     "@fastify/cors": "^10.0.2",
     "@fastify/rate-limit": "^11.3.0",
     "drizzle-orm": "^0.39.3",

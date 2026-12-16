@@ -1,9 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
-import { buildApp } from '../../src/app.js';
-import { db, queryClient } from '../../src/db/index.js';
+import { createOidcSuiteContext, type OidcSuiteContext } from '../helpers/oidc-suite.js';
 import { setPriceDeterministically } from '../helpers/market.js';
 import { accounts, complianceOverrides, tradeOrders } from '../../src/db/schema.js';
 import { calculateBrokerageFee } from '../../src/domain/money/financial-math.js';
@@ -17,13 +16,14 @@ import { sweepExpiredComplianceHolds } from '../../src/modules/trading/hold-expi
  * deterministic price assertions never race across test files.
  */
 describe('Aegis FinTech — ADR-007 Order Lifecycle & Fee Attribution', () => {
+  let ctx: OidcSuiteContext;
   let app: FastifyInstance;
+  let db: OidcSuiteContext['db'];
   let traderToken = '';
   let holdToken = '';
   let traderUserId = '';
 
   const rand = randomBytes(4).toString('hex');
-  const randDocNum = String(parseInt(rand.slice(0, 6), 16)).padStart(8, '0');
 
   async function expectSqlState(run: () => Promise<unknown>, sqlState: string): Promise<void> {
     try {
@@ -60,35 +60,31 @@ describe('Aegis FinTech — ADR-007 Order Lifecycle & Fee Attribution', () => {
   }
 
   beforeAll(async () => {
-    app = await buildApp({ logger: false });
-    await app.ready();
+    ctx = await createOidcSuiteContext();
+    app = ctx.app;
+    db = ctx.db;
 
-    const traderRes = await app.inject({
-      method: 'POST',
-      url: '/api/auth/register',
-      payload: {
-        name: 'Lifecycle Trader',
-        email: `lifecycle.trader.${rand}@aegis.bank`,
-        documentNumber: `966${randDocNum}`,
-        password: 'password123',
-      },
+    // ADR-011: OIDC identities — the first authenticated request
+    // JIT-provisions each bank profile (accounts + welcome capital).
+    traderToken = await ctx.mintToken({
+      sub: randomUUID(),
+      email: `lifecycle.trader.${rand}@aegis.bank`,
+      name: 'Lifecycle Trader',
     });
-    expect(traderRes.statusCode).toBe(201);
-    traderToken = traderRes.json().token;
-    traderUserId = traderRes.json().user.id;
+    await ctx.activate(traderToken);
+    const traderMe = await app.inject({
+      method: 'GET',
+      url: '/api/auth/me',
+      headers: { authorization: `Bearer ${traderToken}` },
+    });
+    traderUserId = traderMe.json().user.id;
 
-    const holdRes = await app.inject({
-      method: 'POST',
-      url: '/api/auth/register',
-      payload: {
-        name: 'Lifecycle Hold Client',
-        email: `lifecycle.hold.${rand}@aegis.bank`,
-        documentNumber: `977${randDocNum}`,
-        password: 'password123',
-      },
+    holdToken = await ctx.mintToken({
+      sub: randomUUID(),
+      email: `lifecycle.hold.${rand}@aegis.bank`,
+      name: 'Lifecycle Hold Client',
     });
-    expect(holdRes.statusCode).toBe(201);
-    holdToken = holdRes.json().token;
+    await ctx.activate(holdToken);
 
     // Calibrate the hold client to CONSERVATIVE (15% concentration cap) so a large
     // ITUB4 buy trips the Gate 4 supervisory hold (same pattern as the main suite)
@@ -108,8 +104,7 @@ describe('Aegis FinTech — ADR-007 Order Lifecycle & Fee Attribution', () => {
   });
 
   afterAll(async () => {
-    await app.close();
-    await queryClient.end();
+    await ctx?.close();
   });
 
   it('1. Gate 4 hold gets a finite deadline; the sweeper cancels expired holds and releases escrow', async () => {
