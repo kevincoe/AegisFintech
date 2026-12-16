@@ -32,18 +32,53 @@ function loadDotEnvIfNeeded(): void {
 
 loadDotEnvIfNeeded();
 
+// ADR-010 / production constitution: secrets fail fast. In production there
+// are NO defaults for security-relevant configuration — missing or weak
+// values crash boot. Development/test keep documented local conveniences.
+const isProduction = process.env.NODE_ENV === 'production';
+
 const EnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().default(3333),
-  DATABASE_URL: z
-    .string()
-    .url('DATABASE_URL must be a valid PostgreSQL connection string')
-    .default('postgresql://aegis:aegis_dev_password@localhost:5432/aegis_fintech'),
-  JWT_SECRET: z
-    .string()
-    .min(16, 'JWT_SECRET must be at least 16 characters long')
-    .default('aegis-fintech-study-case-super-secret-jwt-key-2026'),
-  CORS_ORIGIN: z.string().default('http://localhost:5173'),
+  DATABASE_URL: isProduction
+    ? z.string().url('DATABASE_URL must be a valid PostgreSQL connection string')
+    : z
+        .string()
+        .url('DATABASE_URL must be a valid PostgreSQL connection string')
+        .default('postgresql://aegis:aegis_dev_password@localhost:5432/aegis_fintech'),
+  // ADR-011: no JWT signing secret — the IdP owns signing; the API verifies
+  // via JWKS (RS256). The hand-rolled HS256 secret was retired with the
+  // legacy auth path.
+  // ADR-010/011: Redis for the rate-limit store (+ future broker bridge).
+  // Mandatory in production (multi-instance correctness); optional in dev —
+  // unset falls back to the in-process limiter (hermetic tests).
+  REDIS_URL: isProduction
+    ? z.string().min(1, 'REDIS_URL is mandatory in production')
+    : z.string().optional(),
+  // ADR-011: Keycloak OIDC issuer. When set, the API dual-accepts tokens from
+  // it (JWKS RS256 verification) alongside the legacy HS256 path — the
+  // strangler migration. Unset/empty = legacy-only mode (hermetic tests stay
+  // Keycloak-free). Production will make this mandatory (Phase 1c-4).
+  KEYCLOAK_URL: z
+    .union([z.literal(''), z.string().url()])
+    .optional()
+    .transform((value) => (value && value.length > 0 ? value : undefined)),
+  // Expected `azp` (authorized party) for Keycloak access tokens — the client
+  // the SPA/tests authenticate through. Unset = accept any client of the realm.
+  KEYCLOAK_CLIENT_ID: z
+    .union([z.literal(''), z.string().min(1)])
+    .optional()
+    .transform((value) => (value && value.length > 0 ? value : undefined)),
+  CORS_ORIGIN: isProduction
+    ? z.string().min(1, 'CORS_ORIGIN is mandatory in production (comma-separated allowlist)')
+    : z.string().default('http://localhost:5173'),
+  // ADR-010: demo customers (Alice/Bob fixtures) are test/dev infrastructure
+  // only — production never seeds them. Integration tests enable this via
+  // vitest's hermetic env.
+  SEED_DEMO_DATA: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((value) => value === 'true'),
   MARKET_TICK_INTERVAL_MS: z.coerce.number().int().min(500).default(2500),
   // ADR-005: Idempotency keys are a finite-window contract (Stripe uses 24h, settlement APIs 48h).
   // Records older than this window are purged so keys stop acting as permanent deduplication.

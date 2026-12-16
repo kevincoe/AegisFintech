@@ -1,5 +1,9 @@
 # ADR-008: API Security Posture — FAPI 2.0 Delta (Documented, Deliberately Not Implemented)
 
+> **Historical record** — written during the study-case era. Framing superseded
+> by [ADR-010](./010-platform-direction.md); the technical decisions herein remain
+> valid unless explicitly replaced by a later production ADR.
+
 ## Status
 
 Accepted (Phase 4 — SOTA Hardening, documentation-only decision)

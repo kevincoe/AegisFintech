@@ -1,10 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
-import { buildApp } from '../../src/app.js';
-import { db, queryClient } from '../../src/db/index.js';
-import { seedDatabase } from '../../src/db/seed.js';
+import { createOidcSuiteContext, type OidcSuiteContext } from '../helpers/oidc-suite.js';
+import { setPriceDeterministically } from '../helpers/market.js';
 import { accounts, complianceOverrides, tradeOrders } from '../../src/db/schema.js';
 import { calculateBrokerageFee } from '../../src/domain/money/financial-math.js';
 import { sweepExpiredComplianceHolds } from '../../src/modules/trading/hold-expiry.js';
@@ -17,13 +16,14 @@ import { sweepExpiredComplianceHolds } from '../../src/modules/trading/hold-expi
  * deterministic price assertions never race across test files.
  */
 describe('Aegis FinTech — ADR-007 Order Lifecycle & Fee Attribution', () => {
+  let ctx: OidcSuiteContext;
   let app: FastifyInstance;
+  let db: OidcSuiteContext['db'];
   let traderToken = '';
   let holdToken = '';
   let traderUserId = '';
 
   const rand = randomBytes(4).toString('hex');
-  const randDocNum = String(parseInt(rand.slice(0, 6), 16)).padStart(8, '0');
 
   async function expectSqlState(run: () => Promise<unknown>, sqlState: string): Promise<void> {
     try {
@@ -60,36 +60,31 @@ describe('Aegis FinTech — ADR-007 Order Lifecycle & Fee Attribution', () => {
   }
 
   beforeAll(async () => {
-    await seedDatabase();
-    app = await buildApp({ logger: false });
-    await app.ready();
+    ctx = await createOidcSuiteContext();
+    app = ctx.app;
+    db = ctx.db;
 
-    const traderRes = await app.inject({
-      method: 'POST',
-      url: '/api/auth/register',
-      payload: {
-        name: 'Lifecycle Trader',
-        email: `lifecycle.trader.${rand}@aegis.bank`,
-        documentNumber: `966${randDocNum}`,
-        password: 'password123',
-      },
+    // ADR-011: OIDC identities — the first authenticated request
+    // JIT-provisions each bank profile (accounts + welcome capital).
+    traderToken = await ctx.mintToken({
+      sub: randomUUID(),
+      email: `lifecycle.trader.${rand}@aegis.bank`,
+      name: 'Lifecycle Trader',
     });
-    expect(traderRes.statusCode).toBe(201);
-    traderToken = traderRes.json().token;
-    traderUserId = traderRes.json().user.id;
+    await ctx.activate(traderToken);
+    const traderMe = await app.inject({
+      method: 'GET',
+      url: '/api/auth/me',
+      headers: { authorization: `Bearer ${traderToken}` },
+    });
+    traderUserId = traderMe.json().user.id;
 
-    const holdRes = await app.inject({
-      method: 'POST',
-      url: '/api/auth/register',
-      payload: {
-        name: 'Lifecycle Hold Client',
-        email: `lifecycle.hold.${rand}@aegis.bank`,
-        documentNumber: `977${randDocNum}`,
-        password: 'password123',
-      },
+    holdToken = await ctx.mintToken({
+      sub: randomUUID(),
+      email: `lifecycle.hold.${rand}@aegis.bank`,
+      name: 'Lifecycle Hold Client',
     });
-    expect(holdRes.statusCode).toBe(201);
-    holdToken = holdRes.json().token;
+    await ctx.activate(holdToken);
 
     // Calibrate the hold client to CONSERVATIVE (15% concentration cap) so a large
     // ITUB4 buy trips the Gate 4 supervisory hold (same pattern as the main suite)
@@ -109,8 +104,7 @@ describe('Aegis FinTech — ADR-007 Order Lifecycle & Fee Attribution', () => {
   });
 
   afterAll(async () => {
-    await app.close();
-    await queryClient.end();
+    await ctx?.close();
   });
 
   it('1. Gate 4 hold gets a finite deadline; the sweeper cancels expired holds and releases escrow', async () => {
@@ -188,13 +182,9 @@ describe('Aegis FinTech — ADR-007 Order Lifecycle & Fee Attribution', () => {
   });
 
   it('2. Concurrent cancels: exactly one wins (409 for the loser), escrow released once', async () => {
-    // Deterministic price on an asset no other suite touches
-    await app.inject({
-      method: 'POST',
-      url: '/api/market/set-price',
-      headers: { authorization: `Bearer ${traderToken}` },
-      payload: { symbol: 'WEGE3', priceCents: 5240 },
-    });
+    // Deterministic price on an asset no other suite touches (in-process —
+    // ADR-010: the HTTP set-price debug knob was removed with the study artifacts)
+    await setPriceDeterministically('WEGE3', 5240);
 
     const limitRes = await app.inject({
       method: 'POST',
@@ -242,15 +232,10 @@ describe('Aegis FinTech — ADR-007 Order Lifecycle & Fee Attribution', () => {
   it('3. Fee revenue is attributed to the explicit revenue account (3-leg postings)', async () => {
     // Keep the quote sane (10 shares must stay affordable against the welcome
     // balance), but NEVER assert against the pinned price: the dev ticker's
-    // 2.5s random walk can overwrite the pin between this set-price call and
-    // the fill. All economics below are derived from the order responses
+    // 2.5s random walk can overwrite the pin between the price pin and the
+    // fill. All economics below are derived from the order responses
     // themselves — the fee-attribution invariant is price-agnostic.
-    await app.inject({
-      method: 'POST',
-      url: '/api/market/set-price',
-      headers: { authorization: `Bearer ${traderToken}` },
-      payload: { symbol: 'IVVB11', priceCents: 34200 },
-    });
+    await setPriceDeterministically('IVVB11', 34200);
 
     const balanceBefore = await brlBalance(traderToken);
 
@@ -325,12 +310,7 @@ describe('Aegis FinTech — ADR-007 Order Lifecycle & Fee Attribution', () => {
   });
 
   it('4. Limit fills through the matching engine record a SYSTEM_TICKER transition', async () => {
-    await app.inject({
-      method: 'POST',
-      url: '/api/market/set-price',
-      headers: { authorization: `Bearer ${traderToken}` },
-      payload: { symbol: 'WEGE3', priceCents: 5240 },
-    });
+    await setPriceDeterministically('WEGE3', 5240);
 
     const limitRes = await app.inject({
       method: 'POST',
@@ -346,14 +326,8 @@ describe('Aegis FinTech — ADR-007 Order Lifecycle & Fee Attribution', () => {
     expect(order.status).toBe('OPEN');
 
     // Cross the limit: market drops to R$ 49,00 <= R$ 50,00
-    const priceRes = await app.inject({
-      method: 'POST',
-      url: '/api/market/set-price',
-      headers: { authorization: `Bearer ${traderToken}` },
-      payload: { symbol: 'WEGE3', priceCents: 4900 },
-    });
-    expect(priceRes.statusCode).toBe(200);
-    expect(priceRes.json().filledOrdersCount).toBeGreaterThanOrEqual(1);
+    const filledCount = await setPriceDeterministically('WEGE3', 4900);
+    expect(filledCount).toBeGreaterThanOrEqual(1);
 
     const [filled] = await db
       .select({ status: tradeOrders.status, executedPriceCents: tradeOrders.executedPriceCents })

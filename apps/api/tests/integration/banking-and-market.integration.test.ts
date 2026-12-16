@@ -1,12 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
+import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
-import { buildApp } from '../../src/app.js';
-import { db, queryClient } from '../../src/db/index.js';
-import { seedDatabase } from '../../src/db/seed.js';
+import { createOidcSuiteContext, type OidcSuiteContext } from '../helpers/oidc-suite.js';
+import { setPriceDeterministically } from '../helpers/market.js';
+import { accrueVaultYield } from '../../src/modules/savings/routes.js';
 
 describe('Aegis FinTech — Real PostgreSQL Integration & Concurrency Suite', () => {
+  let ctx: OidcSuiteContext;
   let app: FastifyInstance;
+  let db: OidcSuiteContext['db'];
   let userAToken = '';
   let userBToken = '';
   let userBEmail = '';
@@ -14,45 +17,32 @@ describe('Aegis FinTech — Real PostgreSQL Integration & Concurrency Suite', ()
   const runSuffix = Date.now().toString().slice(-6);
 
   beforeAll(async () => {
-    await seedDatabase();
-    app = await buildApp({ logger: false });
-    await app.ready();
+    ctx = await createOidcSuiteContext();
+    app = ctx.app;
+    db = ctx.db;
   });
 
   afterAll(async () => {
-    await app.close();
-    await queryClient.end();
+    await ctx?.close();
   });
 
-  it('1. Registers two isolated users and provisions multi-currency accounts via Double-Entry Ledger', async () => {
-    const resA = await app.inject({
-      method: 'POST',
-      url: '/api/auth/register',
-      payload: {
-        name: 'Test Trader Alpha',
-        email: `alpha.${runSuffix}@aegis.bank`,
-        documentNumber: `91111${runSuffix}`,
-        password: 'password123',
-      },
+  it('1. JIT-provisions two isolated OIDC identities with multi-currency accounts via Double-Entry Ledger', async () => {
+    // ADR-011: OIDC identities — the first authenticated request JIT-provisions
+    // each bank profile (accounts + welcome capital via Double-Entry Ledger).
+    userAToken = await ctx.mintToken({
+      sub: randomUUID(),
+      email: `alpha.${runSuffix}@aegis.bank`,
+      name: 'Test Trader Alpha',
     });
-    expect(resA.statusCode).toBe(201);
-    const bodyA = resA.json();
-    userAToken = bodyA.token;
+    await ctx.activate(userAToken);
 
-    const resB = await app.inject({
-      method: 'POST',
-      url: '/api/auth/register',
-      payload: {
-        name: 'Test Trader Beta',
-        email: `beta.${runSuffix}@aegis.bank`,
-        documentNumber: `92222${runSuffix}`,
-        password: 'password123',
-      },
+    userBToken = await ctx.mintToken({
+      sub: randomUUID(),
+      email: `beta.${runSuffix}@aegis.bank`,
+      name: 'Test Trader Beta',
     });
-    expect(resB.statusCode).toBe(201);
-    const bodyB = resB.json();
-    userBToken = bodyB.token;
-    userBEmail = bodyB.user.email;
+    await ctx.activate(userBToken);
+    userBEmail = `beta.${runSuffix}@aegis.bank`;
 
     // Verify Alpha's initial welcome balances (R$ 25.000,00 BRL, US$ 2,000.00 USD, € 500,00 EUR)
     const summaryRes = await app.inject({
@@ -214,7 +204,7 @@ describe('Aegis FinTech — Real PostgreSQL Integration & Concurrency Suite', ()
         'idempotency-key': `vault-create-${runSuffix}`,
       },
       payload: {
-        name: 'Study Case CDB 120%',
+        name: 'CDB Plus 120% CDI',
         productType: 'CDB_PLUS_120_CDI',
         currency: 'BRL',
         initialDepositCents: 100_000, // R$ 1.000,00
@@ -223,21 +213,25 @@ describe('Aegis FinTech — Real PostgreSQL Integration & Concurrency Suite', ()
     expect(createRes.statusCode).toBe(201);
     const vaultId = createRes.json().vault.id;
 
-    // Simulate +252 business days (1 full year @ 13.50% p.a. -> R$ 135,00 = 13_500 cents yield)
-    const yieldRes = await app.inject({
-      method: 'POST',
-      url: `/api/savings/vaults/${vaultId}/simulate-yield`,
-      headers: {
-        authorization: `Bearer ${userAToken}`,
-        'idempotency-key': `vault-yield-${runSuffix}`,
-      },
-      payload: {
-        businessDays: 252,
-      },
+    // Accrue +252 business days in-process (ADR-010: yield accrual is a
+    // scheduled operational job — the time-travel HTTP endpoint was removed
+    // with the study artifacts). 1 full year @ 13.50% p.a. -> R$ 135,00.
+    const meRes = await app.inject({
+      method: 'GET',
+      url: '/api/auth/me',
+      headers: { authorization: `Bearer ${userAToken}` },
     });
-    expect(yieldRes.statusCode).toBe(200);
-    expect(yieldRes.json().yieldAccruedCents).toBe(13_500);
-    expect(yieldRes.json().vault.totalBalanceCents).toBe(113_500);
+    const userAId = meRes.json().user.id as string;
+    const yieldResult = await db.transaction((tx) =>
+      accrueVaultYield(tx, {
+        userId: userAId,
+        vaultId,
+        businessDays: 252,
+        idempotencyKey: `vault-yield-${runSuffix}`,
+      })
+    );
+    expect(yieldResult.yieldAccruedCents).toBe(13_500);
+    expect(yieldResult.vault.totalBalanceCents).toBe(113_500);
 
     // Redeem R$ 500,00 back to checking
     const redeemRes = await app.inject({
@@ -276,13 +270,9 @@ describe('Aegis FinTech — Real PostgreSQL Integration & Concurrency Suite', ()
   });
 
   it('7. Executes Stock Market Orders, Limit Order Escrow Locking, and Automatic Limit Order Fill on Price Crossing', async () => {
-    // Reset PETR4 price to R$ 38,50 (3850 cents)
-    await app.inject({
-      method: 'POST',
-      url: '/api/market/set-price',
-      headers: { authorization: `Bearer ${userAToken}` },
-      payload: { symbol: 'PETR4', priceCents: 3850 },
-    });
+    // Reset PETR4 price to R$ 38,50 (3850 cents) — in-process (ADR-010: the
+    // HTTP set-price debug knob was removed with the study artifacts)
+    await setPriceDeterministically('PETR4', 3850);
 
     // Place a MARKET BUY order for 10 shares of PETR4 @ R$ 38,50
     const marketBuyRes = await app.inject({
@@ -333,14 +323,8 @@ describe('Aegis FinTech — Real PostgreSQL Integration & Concurrency Suite', ()
     expect(brlBefore.lockedBalanceCents).toBeGreaterThanOrEqual(72_000);
 
     // Move PETR4 market price down to R$ 35,50 (3550 cents) -> crosses the R$ 36,00 Limit Buy!
-    const priceDropRes = await app.inject({
-      method: 'POST',
-      url: '/api/market/set-price',
-      headers: { authorization: `Bearer ${userAToken}` },
-      payload: { symbol: 'PETR4', priceCents: 3550 },
-    });
-    expect(priceDropRes.statusCode).toBe(200);
-    expect(priceDropRes.json().filledOrdersCount).toBeGreaterThanOrEqual(1);
+    const filledCount = await setPriceDeterministically('PETR4', 3550);
+    expect(filledCount).toBeGreaterThanOrEqual(1);
 
     // Verify portfolio now holds 30 shares of PETR4 (10 Market + 20 Limit) and escrow is unlocked
     const portfolioRes = await app.inject({

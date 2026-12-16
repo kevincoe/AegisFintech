@@ -22,13 +22,20 @@ export const users = pgTable(
     id: uuid('id').defaultRandom().primaryKey(),
     name: varchar('name', { length: 120 }).notNull(),
     email: varchar('email', { length: 160 }).notNull(),
-    documentNumber: varchar('document_number', { length: 20 }).notNull(),
-    passwordHash: text('password_hash').notNull(),
+    // ADR-011: nullable — OIDC-provisioned users arrive without a document
+    // number; it is collected via the onboarding/complete endpoint (Phase 2
+    // KYC). Local passwords are gone entirely: the IdP owns credentials.
+    documentNumber: varchar('document_number', { length: 20 }),
+    // ADR-011: the IdP subject (Keycloak `sub`) — the stable link between the
+    // OIDC identity and the bank profile. Unique when set (NULLs don't
+    // collide in Postgres unique indexes).
+    externalId: varchar('external_id', { length: 64 }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     uniqueIndex('users_email_idx').on(table.email),
     uniqueIndex('users_document_idx').on(table.documentNumber),
+    uniqueIndex('users_external_id_idx').on(table.externalId),
   ]
 );
 
@@ -499,16 +506,7 @@ export const complianceAuditLogs = pgTable(
 );
 
 // ============================================================================
-// 14. JWT Revocation List (ADR-005 — logout genuinely invalidates the token)
-// ============================================================================
-export const revokedJtis = pgTable('revoked_jtis', {
-  jti: varchar('jti', { length: 64 }).primaryKey(),
-  userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),
-  revokedAt: timestamp('revoked_at', { withTimezone: true }).defaultNow().notNull(),
-});
-
-// ============================================================================
-// 15. Reconciliation Breaks (ADR-006 — fold-vs-materialized balance audit)
+// 14. Reconciliation Breaks (ADR-006 — fold-vs-materialized balance audit)
 // ============================================================================
 export const reconciliationBreaks = pgTable(
   'reconciliation_breaks',
@@ -531,7 +529,7 @@ export const reconciliationBreaks = pgTable(
 );
 
 // ============================================================================
-// 16. Transactional Outbox (ADR-009 — events emitted atomically with postings)
+// 15. Transactional Outbox (ADR-009 — events emitted atomically with postings)
 // ============================================================================
 export const outboxEvents = pgTable(
   'outbox_events',

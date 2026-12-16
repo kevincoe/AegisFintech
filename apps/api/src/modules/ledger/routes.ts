@@ -49,9 +49,9 @@ async function loadTransactionContext(
  * must belong to the requesting user. System-only transactions belong to
  * institutional operations and are never user-reversible through this endpoint.
  *
- * NOTE (ADR-005): In production this endpoint would sit behind an explicit
- * operations/compliance role with dual control. The study case exposes a
- * party-scoped version so the reversal mechanism is exercisable end-to-end.
+ * NOTE (ADR-005 → ADR-010): the production trajectory places reversals behind
+ * an explicit operations/compliance role with dual control; the party-scoped
+ * gate below is the current product behavior, exercised end-to-end.
  */
 function assertReversalOwnership(
   relatedAccounts: Array<{ userId: string | null }>,

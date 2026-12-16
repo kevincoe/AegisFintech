@@ -24,8 +24,6 @@ import {
 import { postLedgerTransaction } from '../../domain/ledger/post-ledger-transaction.js';
 import { getOrCreateSystemAccount } from '../../domain/ledger/system-accounts.js';
 import {
-  matchOpenLimitOrdersForSymbol,
-  stepMarketSimulation,
   subscribeToMarketStream,
 } from '../market/engine.js';
 import { getAllFxPairs } from '../fx/rates.js';
@@ -121,56 +119,6 @@ export async function tradingRoutes(app: FastifyInstance): Promise<void> {
     request.raw.on('close', () => {
       unsubscribe();
     });
-  });
-
-  /**
-   * POST /api/market/set-price
-   * Didactic & Testing Endpoint: Sets an asset's price deterministically and runs the Limit Order
-   * Matching Engine immediately so the learner can test Limit Order execution on demand!
-   */
-  app.post('/api/market/set-price', { preHandler: [requireAuth] }, async (request) => {
-    const schema = z.object({
-      symbol: z.string().trim().toUpperCase(),
-      priceCents: z.number().int().positive(),
-    });
-    const body = schema.parse(request.body);
-
-    const result = await db.transaction(async (tx) => {
-      const [asset] = await tx
-        .select()
-        .from(assets)
-        .where(eq(assets.symbol, body.symbol))
-        .limit(1);
-
-      if (!asset) {
-        throw new AppError('NOT_FOUND', `Asset ${body.symbol} not found`, 404);
-      }
-
-      const [updated] = await tx
-        .update(assets)
-        .set({
-          currentPriceCents: body.priceCents,
-          highPriceCents: Math.max(asset.highPriceCents, body.priceCents),
-          lowPriceCents: Math.min(asset.lowPriceCents, body.priceCents),
-          updatedAt: new Date(),
-        })
-        .where(eq(assets.symbol, body.symbol))
-        .returning();
-
-      const filledOrdersCount = await matchOpenLimitOrdersForSymbol(
-        tx,
-        body.symbol,
-        body.priceCents
-      );
-
-      return { asset: updated!, filledOrdersCount };
-    });
-
-    return result;
-  });
-
-  app.post('/api/market/tick', { preHandler: [requireAuth] }, async () => {
-    return stepMarketSimulation();
   });
 
   /**

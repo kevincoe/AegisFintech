@@ -1,16 +1,28 @@
-import { seedDatabase } from '../src/db/seed.js';
-import { queryClient } from '../src/db/index.js';
-
 /**
  * Vitest global setup — runs ONCE before any test worker starts.
  *
- * Seeds the shared dev database a single time, eliminating the race between
- * parallel test files that each call seedDatabase() in their beforeAll: on a
- * fresh database two workers would both try to create Alice/Bob and one would
- * fail with CONFLICT. After this setup completes, every suite's own
- * seedDatabase() call short-circuits on the existing demo users (idempotent).
+ * This is the SINGLE seed point for the shared test database (ADR-010).
+ * Per-suite seedDatabase() calls were removed: parallel workers racing
+ * through the CRM seed's check-then-insert path caused transient
+ * conflicts (a latent race — surfacing after the productization cleanup
+ * shifted suite timings). One seed, before workers, no race.
  */
+
+// Hermetic env for the seed: demo customers (Alice/Bob) are test fixtures.
+// Set BEFORE the dynamic import so env.ts's parse observes them regardless
+// of vitest test.env ordering — and so a developer .env can never leak
+// test-relevant toggles into the suite.
+process.env.NODE_ENV ??= 'test';
+process.env.SEED_DEMO_DATA ??= 'true';
+// Hermetic rate limiting: empty REDIS_URL = in-process limiter store.
+process.env.REDIS_URL ??= '';
+// Hermetic auth: empty KEYCLOAK_URL = legacy-only mode (no JWKS fetches,
+// no Keycloak dependency — ADR-011 strangler keeps the suite hermetic).
+process.env.KEYCLOAK_URL ??= '';
+
 export async function setup(): Promise<void> {
+  const { seedDatabase } = await import('../src/db/seed.js');
+  const { queryClient } = await import('../src/db/index.js');
   await seedDatabase();
   await queryClient.end();
 }

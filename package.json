@@ -20,7 +20,8 @@
     "db:up": "docker compose up -d",
     "db:down": "docker compose down",
     "db:push": "turbo run db:push",
-    "db:seed": "turbo run db:seed"
+    "db:seed": "turbo run db:seed",
+    "kc:bootstrap": "node infra/keycloak/bootstrap-realm.mjs"
   },
   "devDependencies": {
     "turbo": "^2.11.11"

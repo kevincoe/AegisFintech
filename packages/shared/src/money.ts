@@ -1,7 +1,7 @@
 /**
  * @aegis/shared — Integer Minor-Unit Monetary Primitives
  *
- * DIDACTIC NOTE (ADR-002):
+ * RATIONALE (ADR-002):
  * Why do we store and transmit money as integer cents (e.g., R$ 150,25 -> 15025)?
  * Because IEEE 754 floating-point numbers cannot represent base-10 decimals like 0.1 or 0.01
  * accurately in binary (`0.1 + 0.2 === 0.30000000000000004`).

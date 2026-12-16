@@ -1,10 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
-import { buildApp } from '../../src/app.js';
-import { db, queryClient } from '../../src/db/index.js';
-import { seedDatabase } from '../../src/db/seed.js';
+import { createOidcSuiteContext, type OidcSuiteContext } from '../helpers/oidc-suite.js';
 import { accounts } from '../../src/db/schema.js';
 import { postLedgerTransaction } from '../../src/domain/ledger/post-ledger-transaction.js';
 import { reverseLedgerTransaction } from '../../src/domain/ledger/reverse-ledger-transaction.js';
@@ -21,7 +19,9 @@ import { relayOutboxEvents, subscribeToOutbox, type OutboxEvent } from '../../sr
  * the shared dev database pristine.
  */
 describe('Aegis FinTech — ADR-009 Hash Chain, Outbox & Observability', () => {
+  let ctx: OidcSuiteContext;
   let app: FastifyInstance;
+  let db: OidcSuiteContext['db'];
   let token = '';
   let userId = '';
   let counterpartyEmail = '';
@@ -30,39 +30,37 @@ describe('Aegis FinTech — ADR-009 Hash Chain, Outbox & Observability', () => {
   let treasuryBrlAccountId = '';
 
   const rand = randomBytes(4).toString('hex');
-  const randDocNum = String(parseInt(rand.slice(0, 6), 16)).padStart(8, '0');
 
   beforeAll(async () => {
-    await seedDatabase();
-    app = await buildApp({ logger: false });
-    await app.ready();
+    ctx = await createOidcSuiteContext();
+    app = ctx.app;
+    db = ctx.db;
 
-    const userRes = await app.inject({
-      method: 'POST',
-      url: '/api/auth/register',
-      payload: {
-        name: 'Ops Hardening User',
-        email: `ops.user.${rand}@aegis.bank`,
-        documentNumber: `988${randDocNum}`,
-        password: 'password123',
-      },
+    // ADR-011: identities are OIDC — the first authenticated request
+    // JIT-provisions the bank profile (accounts + welcome capital). The ops
+    // surface is role-gated, so this fixture identity carries the `ops`
+    // realm role (it can still use customer routes — the role only gates).
+    token = await ctx.mintToken({
+      sub: randomUUID(),
+      email: `ops.user.${rand}@aegis.bank`,
+      name: 'Ops Hardening User',
+      roles: ['ops'],
     });
-    expect(userRes.statusCode).toBe(201);
-    token = userRes.json().token;
-    userId = userRes.json().user.id;
+    await ctx.activate(token);
+    const meRes = await app.inject({
+      method: 'GET',
+      url: '/api/auth/me',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    userId = meRes.json().user.id;
 
-    const counterpartyRes = await app.inject({
-      method: 'POST',
-      url: '/api/auth/register',
-      payload: {
-        name: 'Ops Counterparty',
-        email: `ops.counterparty.${rand}@aegis.bank`,
-        documentNumber: `999${randDocNum}`,
-        password: 'password123',
-      },
+    counterpartyEmail = `ops.counterparty.${rand}@aegis.bank`;
+    const counterpartyToken = await ctx.mintToken({
+      sub: randomUUID(),
+      email: counterpartyEmail,
+      name: 'Ops Counterparty',
     });
-    expect(counterpartyRes.statusCode).toBe(201);
-    counterpartyEmail = counterpartyRes.json().user.email;
+    await ctx.activate(counterpartyToken);
 
     const [userBrl] = await db
       .select()
@@ -85,8 +83,7 @@ describe('Aegis FinTech — ADR-009 Hash Chain, Outbox & Observability', () => {
   });
 
   afterAll(async () => {
-    await app.close();
-    await queryClient.end();
+    await ctx?.close();
   });
 
   it('1. Every posting chains (seq_no + prev/record hashes) and emits an outbox event atomically', async () => {

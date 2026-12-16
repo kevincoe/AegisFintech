@@ -20,7 +20,7 @@ import { ConfirmationModal } from '../../components/ConfirmationModal.js';
 import type {
   CheckingAccount,
   CrmOverviewResponse,
-  DemoUser,
+  User,
   MarketAsset,
   PortfolioHolding,
   PortfolioOrder,
@@ -29,7 +29,7 @@ import { CandlestickChartCard } from './CandlestickChartCard.js';
 import { OrderBookDepth } from './OrderBookDepth.js';
 
 interface Props {
-  currentUser: DemoUser;
+  currentUser: User;
   assets: MarketAsset[];
   checkingAccounts: CheckingAccount[];
   holdings: PortfolioHolding[];
@@ -305,31 +305,13 @@ export function TradingView({
     }
   };
 
-  const handleSetMarketPrice = async (symbol: string, newPriceCents: number) => {
-    try {
-      const res = await apiRequest<{ filledOrdersCount: number }>('/api/market/set-price', {
-        method: 'POST',
-        body: { symbol, priceCents: Math.max(100, newPriceCents) },
-      });
-      onRefreshData();
-      if (res.filledOrdersCount > 0) {
-        onToast(
-          'success',
-          `Price crossed limit threshold! Automatically filled ${res.filledOrdersCount} open limit order(s) for ${symbol}.`
-        );
-      }
-    } catch (err) {
-      onToast('error', (err as Error).message);
-    }
-  };
-
   return (
     <div className="space-y-6">
       {/* ====================================================================
           ROW 1: HIGH-DENSITY WATCHLIST + ORDER ENTRY TICKET
          ==================================================================== */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Listed Equities Watchlist with Sparklines & Price Simulator */}
+        {/* Listed Equities Watchlist with Sparklines */}
         <div className="lg:col-span-2 rounded-2xl border border-slate-800 bg-slate-900 p-6">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <div>
@@ -338,9 +320,7 @@ export function TradingView({
                 Institutional Watchlist (B3 BRL & NASDAQ USD)
               </h2>
               <p className="text-xs text-slate-300 mt-0.5">
-                Click any ticker to inspect its OHLCV chart & Order Book, or use the{' '}
-                <strong className="text-white">-3% / +3% Price Nudge</strong> buttons to trigger
-                open Limit Orders!
+                Click any ticker to inspect its OHLCV chart & Order Book.
               </p>
             </div>
           </div>
@@ -353,8 +333,7 @@ export function TradingView({
                   <th className="py-2 pr-3">Exchange</th>
                   <th className="py-2 pr-3 text-right">Last Price</th>
                   <th className="py-2 pr-3 text-right">24h Delta</th>
-                  <th className="py-2 pr-3 text-center">24h Range</th>
-                  <th className="py-2 text-right">Didactic Price Simulator</th>
+                  <th className="py-2 text-right">24h Range</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/80 font-mono tabular-nums">
@@ -420,8 +399,8 @@ export function TradingView({
                           {asset.changePercent.toFixed(2)}%
                         </span>
                       </td>
-                      <td className="py-3 pr-3">
-                        <div className="w-24 mx-auto space-y-1">
+                      <td className="py-3 pr-3 text-right">
+                        <div className="w-24 ml-auto space-y-1">
                           <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
                             <div
                               style={{ width: `${rangePct}%` }}
@@ -432,36 +411,6 @@ export function TradingView({
                             <span>{(asset.lowPriceCents / 100).toFixed(0)}</span>
                             <span>{(asset.highPriceCents / 100).toFixed(0)}</span>
                           </div>
-                        </div>
-                      </td>
-                      <td className="py-3 text-right" onClick={(e) => e.stopPropagation()}>
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleSetMarketPrice(
-                                asset.symbol,
-                                Math.round(asset.currentPriceCents * 0.97)
-                              )
-                            }
-                            className="rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[11px] font-semibold text-rose-300 hover:bg-rose-500/20 cursor-pointer"
-                            title="Drop price 3% to trigger open LIMIT BUY orders"
-                          >
-                            -3% Drop
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleSetMarketPrice(
-                                asset.symbol,
-                                Math.round(asset.currentPriceCents * 1.03)
-                              )
-                            }
-                            className="rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
-                            title="Pump price 3% to trigger open LIMIT SELL orders"
-                          >
-                            +3% Rally
-                          </button>
                         </div>
                       </td>
                     </tr>

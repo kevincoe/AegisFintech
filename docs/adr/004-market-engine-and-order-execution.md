@@ -1,5 +1,9 @@
 # ADR-004: Live Market Simulation, Limit Order Locking & Weighted Average Cost
 
+> **Historical record** — written during the study-case era. Framing superseded
+> by [ADR-010](./010-platform-direction.md); the technical decisions herein remain
+> valid unless explicitly replaced by a later production ADR.
+
 ## Status
 
 Accepted

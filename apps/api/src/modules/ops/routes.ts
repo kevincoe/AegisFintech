@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { db } from '../../db/index.js';
 import { accounts, reconciliationBreaks } from '../../db/schema.js';
 import { AppError } from '../../core/errors.js';
-import { requireAuth } from '../../core/auth.js';
+import { requireAuth, requireRole } from '../../core/auth.js';
 import { runReconciliation } from '../../domain/reconciliation/reconcile.js';
 import { renderMetrics } from '../../core/metrics.js';
 import { verifyLedgerHashChain } from '../../domain/ledger/verify-chain.js';
@@ -16,6 +16,10 @@ const ResolveBreakInputSchema = z.object({
 
 /**
  * Operations & Audit surface (ADR-006).
+ *
+ * ADR-011: the whole surface is role-gated — OIDC identities need an `ops` or
+ * `admin` realm role; legacy identities need the staff `role` column (plain
+ * customers carry none and get 403 here).
  *
  * Reconciliation is a separate concern from the money path: the worker folds
  * the immutable ledger and compares it against materialized balances, opening
@@ -31,7 +35,7 @@ export async function opsRoutes(app: FastifyInstance): Promise<void> {
    */
   app.post(
     '/api/ops/reconciliation/run',
-    { preHandler: [requireAuth], config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+    { preHandler: [requireAuth, requireRole('ops', 'admin')], config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
     async () => {
       return runReconciliation();
     }
@@ -43,7 +47,7 @@ export async function opsRoutes(app: FastifyInstance): Promise<void> {
    */
   app.get(
     '/api/ops/reconciliation/breaks',
-    { preHandler: [requireAuth], config: { rateLimit: { max: 60, timeWindow: '1 minute' } } },
+    { preHandler: [requireAuth, requireRole('ops', 'admin')], config: { rateLimit: { max: 60, timeWindow: '1 minute' } } },
     async (request) => {
     const { status } = request.query as { status?: 'OPEN' | 'RESOLVED' };
 
@@ -84,7 +88,7 @@ export async function opsRoutes(app: FastifyInstance): Promise<void> {
    */
   app.post(
     '/api/ops/reconciliation/breaks/:breakId/resolve',
-    { preHandler: [requireAuth], config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
+    { preHandler: [requireAuth, requireRole('ops', 'admin')], config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
     async (request) => {
       const { breakId } = request.params as { breakId: string };
       const body = ResolveBreakInputSchema.parse(request.body);
@@ -124,7 +128,7 @@ export async function opsRoutes(app: FastifyInstance): Promise<void> {
    */
   app.get(
     '/metrics',
-    { preHandler: [requireAuth], config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
+    { preHandler: [requireAuth, requireRole('ops', 'admin')], config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
     async (_request, reply) => {
       return reply
         .header('content-type', 'text/plain; version=0.0.4; charset=utf-8')
@@ -141,7 +145,7 @@ export async function opsRoutes(app: FastifyInstance): Promise<void> {
    */
   app.get(
     '/api/ops/ledger/verify-chain',
-    { preHandler: [requireAuth], config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+    { preHandler: [requireAuth, requireRole('ops', 'admin')], config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
     async () => {
       return verifyLedgerHashChain();
     }
@@ -156,7 +160,7 @@ export async function opsRoutes(app: FastifyInstance): Promise<void> {
    */
   app.get(
     '/api/events/stream',
-    { preHandler: [requireAuth], config: { rateLimit: { max: 5, timeWindow: '1 minute' } } },
+    { preHandler: [requireAuth, requireRole('ops', 'admin')], config: { rateLimit: { max: 5, timeWindow: '1 minute' } } },
     async (request, reply) => {
     reply.raw.writeHead(200, {
       'Content-Type': 'text/event-stream',

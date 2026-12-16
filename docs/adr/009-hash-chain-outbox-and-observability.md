@@ -1,5 +1,9 @@
 # ADR-009: Operational Hardening — Tamper-Evident Hash Chain, Transactional Outbox & Observability
 
+> **Historical record** — written during the study-case era. Framing superseded
+> by [ADR-010](./010-platform-direction.md); the technical decisions herein remain
+> valid unless explicitly replaced by a later production ADR.
+
 ## Status
 
 Accepted (Phase 4 — SOTA Hardening)

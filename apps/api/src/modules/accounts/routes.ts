@@ -188,7 +188,7 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
       .where(inArray(ledgerTransactions.id, uniqueTxIds))
       .orderBy(desc(ledgerTransactions.createdAt));
 
-    // Fetch ALL ledger legs (both DEBIT and CREDIT, including counterparty accounts) for didactic transparency
+    // Fetch ALL ledger legs (both DEBIT and CREDIT, including counterparty accounts) for full statement transparency
     const allEntriesForTxs = await db
       .select({
         id: ledgerEntries.id,

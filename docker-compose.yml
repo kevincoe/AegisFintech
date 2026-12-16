@@ -17,5 +17,47 @@ services:
       timeout: 3s
       retries: 10
 
+  redis:
+    image: redis:7-alpine
+    container_name: aegis_fintech_redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - aegis_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  # ADR-011: Keycloak — the OIDC identity provider. Dev mode (start-dev) for
+  # local compose; production re-platforms with `start`, an external DB, TLS
+  # and KC_HOSTNAME (Phase 1d/ops). Realm, clients and roles are provisioned
+  # idempotently by `npm run kc:bootstrap` (infra/keycloak/bootstrap-realm.mjs)
+  # once the container is healthy.
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4
+    container_name: aegis_fintech_keycloak
+    restart: unless-stopped
+    command: ["start-dev", "--http-port=8080"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: aegis-admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-aegis-dev-admin-password}
+      KC_HEALTH_ENABLED: "true"
+    ports:
+      - "8080:8080"
+      - "9000:9000"
+    healthcheck:
+      # TCP probe on the main HTTP port (no curl in the UBI-based image).
+      # Real realm readiness is gated by `npm run kc:bootstrap`, which polls
+      # the token endpoint before provisioning.
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/8080"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 40s
+
 volumes:
   aegis_pg_data:
+  aegis_redis_data:

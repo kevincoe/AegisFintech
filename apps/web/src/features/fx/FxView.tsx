@@ -16,10 +16,10 @@ import {
 } from '@aegis/shared';
 import { apiRequest, generateIdempotencyKey } from '../../api/client.js';
 import { ConfirmationModal } from '../../components/ConfirmationModal.js';
-import type { CheckingAccount, DemoUser, FxPair } from '../../types.js';
+import type { CheckingAccount, User, FxPair } from '../../types.js';
 
 interface Props {
-  currentUser: DemoUser;
+  currentUser: User;
   checkingAccounts: CheckingAccount[];
   fxPairs: FxPair[];
   fxFrom: CurrencyCode;

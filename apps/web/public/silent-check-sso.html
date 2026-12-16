@@ -1,0 +1,13 @@
+<!doctype html>
+<html>
+  <!--
+    ADR-011 — Keycloak silent-check SSO page (standard keycloak-js pattern).
+    Loaded in a hidden iframe from the Keycloak origin; posts its URL (which
+    carries the SSO session state) back to the parent via postMessage.
+  -->
+  <body>
+    <script>
+      parent.postMessage(location.href, location.origin);
+    </script>
+  </body>
+</html>

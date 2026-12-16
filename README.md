@@ -28,19 +28,22 @@ A full-stack **Banking & Capital Markets Platform** built as a software engineer
 # 1. Install dependencies across all workspaces (@aegis/shared, @aegis/api, @aegis/web)
 npm install
 
-# 2. Start PostgreSQL 17 via Docker Compose
+# 2. Start the infrastructure stack via Docker Compose (PostgreSQL 17, Redis, Keycloak)
 npm run db:up
 
-# 3. Push schema and seed Demo Users (Alice & Bob) + Stock Market Assets
+# 3. Provision the OIDC realm (clients, roles, dev fixture identities)
+AEGIS_BOOTSTRAP_DEMO_USERS=true npm run kc:bootstrap
+
+# 4. Push schema and seed bank-profile fixtures (Alice & Bob) + Stock Market Assets
 npm run db:push
 npm run db:seed
 
-# 4. Run Turborepo typecheck, build, and Unit + Real PostgreSQL Integration Tests
+# 5. Run Turborepo typecheck, build, and Unit + Real PostgreSQL Integration Tests
 npm run typecheck
 npm run build
 npm test
 
-# 5. Start the API (port 3333) and Web UI (port 5173) concurrently via Turborepo
+# 6. Start the API (port 3333) and Web UI (port 5173) concurrently via Turborepo
 npm run dev
 ```
 
@@ -54,8 +57,18 @@ tamper-evident SHA-256 hash chain over the ledger, a transactional outbox with
 SSE fan-out, correlation IDs, and `/metrics`. Each phase ships with negative
 tests asserting exact SQLSTATEs — see `docs/adr/005` through `009`.
 
-### Pre-Seeded Demo Accounts
+### Dev Fixture Identities (Keycloak OIDC)
 
-- **Alice Silva:** `alice@aegis.bank` / `password123` (Account `1001-1`)
+Authentication runs through Keycloak (ADR-011): the SPA's **Sign In** button
+starts the authorization-code + PKCE flow against the `aegis` realm — MFA,
+sessions, and password policy live in the IdP. The dev bootstrap
+(`AEGIS_BOOTSTRAP_DEMO_USERS=true npm run kc:bootstrap`) provisions the
+fixture identities:
+
+- **Alice Silva:** `alice@aegis.bank` / `password123` (Account `1001-1`, realm roles `advisor` + `ops`)
 - **Bob Santos:** `bob@aegis.bank` / `password123` (Account `1002-9`)
-*(You can switch between Alice and Bob with a single click in the top navigation bar!)*
+
+The first OIDC login JIT-provisions the bank profile (multi-currency accounts
++ welcome capital); pre-existing rows are linked by email (anti-takeover
+guard: a linked email refuses a different IdP subject). The document number is
+collected later via the onboarding/complete endpoint (Phase 2 KYC).

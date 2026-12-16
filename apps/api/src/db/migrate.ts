@@ -18,12 +18,19 @@ export async function ensureSchema(): Promise<void> {
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       name VARCHAR(120) NOT NULL,
       email VARCHAR(160) NOT NULL,
-      document_number VARCHAR(20) NOT NULL,
-      password_hash TEXT NOT NULL,
+      -- ADR-011: nullable — OIDC-provisioned users arrive without a document
+      -- number (collected via onboarding/complete — Phase 2 KYC). Local
+      -- passwords are gone entirely: the IdP owns credentials.
+      document_number VARCHAR(20),
+      -- ADR-011: IdP subject (Keycloak sub) — unique when set.
+      external_id VARCHAR(64),
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     CREATE UNIQUE INDEX IF NOT EXISTS users_email_idx ON users (email);
     CREATE UNIQUE INDEX IF NOT EXISTS users_document_idx ON users (document_number);
+    -- users_external_id_idx is created in the ADR-011 migration block BELOW:
+    -- on an existing database the CREATE TABLE above is skipped, and the
+    -- column only exists after the ALTER — the index must follow the column.
 
     CREATE TABLE IF NOT EXISTS accounts (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -352,10 +359,10 @@ export async function ensureSchema(): Promise<void> {
   //      (account_id, currency) -> accounts(id, currency))
   //   4. at most one reversal per original transaction (partial unique index)
   //
-  // Production hardening beyond this scope (documented, deliberately not applied
-  // in the study case): revoke UPDATE/DELETE on the ledger tables from the
-  // application role and grant INSERT/SELECT only, so a compromised service
-  // cannot disable the triggers themselves.
+  // Production ops path (documented scale/hardening item, ADR-010): revoke
+  // UPDATE/DELETE on the ledger tables from the application role and grant
+  // INSERT/SELECT only, so a compromised service cannot disable the triggers
+  // themselves.
   // ==========================================================================
     await tx.execute(sql`
     -- (4) Reversal support: a REVERSAL transaction links to the original it offsets
@@ -461,12 +468,9 @@ CREATE TRIGGER ledger_entries_no_delete BEFORE DELETE ON ledger_entries
     CREATE TRIGGER ledger_entries_no_truncate BEFORE TRUNCATE ON ledger_entries
       FOR EACH STATEMENT EXECUTE FUNCTION aegis_reject_ledger_mutation();
 
-    -- JWT revocation list (ADR-005: logout genuinely invalidates the presented token)
-    CREATE TABLE IF NOT EXISTS revoked_jtis (
-      jti VARCHAR(64) PRIMARY KEY,
-      user_id UUID REFERENCES users(id) ON DELETE CASCADE,
-      revoked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
+    -- ADR-011: the legacy jti blocklist is retired — OIDC session revocation
+    -- is the IdP's job (end-session / token lifetime). Drop where present.
+    DROP TABLE IF EXISTS revoked_jtis;
   `);
 
     // ==========================================================================
@@ -568,6 +572,26 @@ CREATE TRIGGER ledger_entries_no_delete BEFORE DELETE ON ledger_entries
     ALTER TABLE ledger_transactions ADD COLUMN IF NOT EXISTS seq_no BIGINT NOT NULL DEFAULT 0;
     ALTER TABLE ledger_transactions ADD COLUMN IF NOT EXISTS prev_hash VARCHAR(64);
     ALTER TABLE ledger_transactions ADD COLUMN IF NOT EXISTS record_hash VARCHAR(64);
+  `);
+
+  // ==========================================================================
+  // ADR-011 — OIDC Identity (Keycloak) + legacy auth retirement
+  //
+  // users converges on the IdP-linked shape, idempotently:
+  //   external_id — the IdP subject (Keycloak `sub`), the stable link between
+  //                 the OIDC identity and the bank profile (unique when set)
+  //   document_number becomes NULLABLE: OIDC-provisioned users arrive without
+  //                 it (collected via onboarding/complete — Phase 2 KYC)
+  //   password_hash / role are DROPPED: local credentials and the legacy
+  //                 staff-role column retire with the legacy auth path — the
+  //                 IdP owns credentials; realm_access carries roles
+  // ==========================================================================
+  await tx.execute(sql`
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS external_id VARCHAR(64);
+    ALTER TABLE users ALTER COLUMN document_number DROP NOT NULL;
+    ALTER TABLE users DROP COLUMN IF EXISTS password_hash;
+    ALTER TABLE users DROP COLUMN IF EXISTS role;
+    CREATE UNIQUE INDEX IF NOT EXISTS users_external_id_idx ON users (external_id);
   `);
   });
 }
