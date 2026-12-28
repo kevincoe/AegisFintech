@@ -52,20 +52,20 @@ primitives come from maintained libraries).
 
 | Package | Line | Why |
 | :--- | :--- | :--- |
-| `@opentelemetry/api` | `1.10.x` | Hard peer of `@fastify/otel` (`>=1.10.0 <1.11.0`) |
+| `@opentelemetry/api` | `1.10.x` | Peer anchor — `@fastify/otel` AND `sdk-node` both peer `>=1.10.0 <1.11.0` |
 | `@fastify/otel` | `1.0.x` | Official auto-instrumentation (`fastify/otel`), reached 1.0 |
 | `@opentelemetry/sdk-node` | `0.303.x` | Node SDK bootstrap |
 | `@opentelemetry/resources` | `3.2.x` | Service resource attributes |
-| `@opentelemetry/sdk-trace-node` | `2.12.x` | Provider/processor wiring |
+| `@opentelemetry/sdk-trace` | `3.2.x` | Provider/processor wiring (pulled by sdk-node — NOT `sdk-trace-node`, see 12a note) |
 | `@opentelemetry/sdk-metrics` | `3.2.x` | Meter provider |
 | `@opentelemetry/exporter-trace-otlp-http` | `0.303.x` | OTLP push |
 | `@opentelemetry/exporter-metrics-otlp-http` | `0.303.x` | OTLP push |
 | `@opentelemetry/instrumentation-http` | `0.303.x` | Inbound HTTP spans |
 
 **The version lines are deliberately split** (`api` 1.x, `sdk-node`/exporters
-0.x, `resources`/`sdk-metrics` 3.x, `sdk-trace-node` 2.x). That is normal for
-OTel JS, but it makes floating carets across lines a real hazard: a transitive
-bump can silently pull a mismatched SDK generation.
+0.x, `resources`/`sdk-metrics`/`sdk-trace` 3.x). That is normal for OTel JS,
+but it makes floating carets across lines a real hazard: a transitive bump can
+silently pull a mismatched SDK generation.
 
 Gate: install with exact pins, then require a clean `npm ls @opentelemetry/api
 @opentelemetry/core` (no peer/invalid warnings) before any telemetry code
@@ -75,6 +75,23 @@ Also verify at install time that `@fastify/otel` is exercised against **Fastify
 5** in this repo. It is an official `fastify/` org package but declares no
 `fastify` peer range (only `engines.node >=22.15.0` and the `api` peer), so
 compatibility is implied, not guaranteed by metadata.
+
+**As installed (Phase 12a) — the anchor and the correction.** `api@1.10.0` is
+the peer anchor: `@fastify/otel@1.0.3` and `sdk-node@0.303.0` both peer
+`>=1.10.0 <1.11.0`, so nothing below 1.10 or at 1.11 resolves. This table's
+original `sdk-trace-node 2.12.x` row was **wrong** (corrected above):
+`sdk-trace-node` tops out at 2.12.2, peers `api <1.10.0` (incompatible with the
+anchor) and drags `core@2.12.2` — a second conflict. The 0.303.x generation
+uses `sdk-trace@3.2.0`, pulled transitively by `sdk-node@0.303.0` (which also
+pins `core`/`resources`/`sdk-metrics`/`context-async-hooks` to `3.2.0`). Exact
+set installed, no carets: `api@1.10.0`, `sdk-node@0.303.0`, `resources@3.2.0`,
+`sdk-metrics@3.2.0`, `exporter-trace-otlp-http@0.303.0`,
+`exporter-metrics-otlp-http@0.303.0`, `instrumentation-http@0.303.0`,
+`@fastify/otel@1.0.3`. Gate result: `npm ls @opentelemetry/api
+@opentelemetry/core` clean — both fully `deduped` (api@1.10.0, core@3.2.0), no
+invalid/UNMET peers in the tree. `@fastify/otel` + `instrumentation-http` are
+installed but NOT registered in 12a (that is 12b); the peer matrix is validated
+now so 12b is pure wiring.
 
 ### 2. Node runtime prerequisite (already satisfied)
 
@@ -201,10 +218,18 @@ stays fast and does not require the observability stack to be up.
 
 Each phase lands with green `npm run typecheck && npm test`, per `AGENTS.md` §2.1.
 
-1. **Phase 12a — SDK bootstrap, zero behavior change.** Add pinned deps;
-   register the Node SDK with service resource attributes; env-gated OTLP
+1. **Phase 12a — SDK bootstrap, zero behavior change. ✅ DONE.** Add pinned
+   deps; register the Node SDK with service resource attributes; env-gated OTLP
    exporters; `forceFlush` on shutdown. No spans emitted yet.
-   *Gate: clean `npm ls` peer check (Decision 1).*
+   *Gate: clean `npm ls` peer check (Decision 1).* — PASSED: api@1.10.0 +
+   core@3.2.0 fully deduped, zero invalid/UNMET peers (see Decision 1's "As
+   installed" note — the original `sdk-trace-node 2.12.x` row was incompatible
+   and is corrected). Shipped: `core/telemetry.ts` (dormant unless
+   `OTEL_EXPORTER_OTLP_ENDPOINT` is set; one warning when absent), the OTEL_*
+   env contract (fail-fast invalid; endpoint mandatory in production), and
+   `forceFlush` ordered after drain + relay stop in graceful shutdown. Live
+   smoke: a telemetry-enabled instance boots, serves /health + /ready, and
+   shuts down cleanly against an unreachable collector.
 2. **Phase 12b — Fastify auto-instrumentation.** Register `@fastify/otel`
    **before** route definitions (its documented requirement); attach
    `traceparent` handling and `trace_id`/`span_id` to logs. `x-request-id`

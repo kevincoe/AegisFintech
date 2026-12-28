@@ -19,6 +19,9 @@ process.env.REDIS_URL ??= '';
 // Hermetic auth: empty KEYCLOAK_URL = legacy-only mode (no JWKS fetches,
 // no Keycloak dependency — ADR-011 strangler keeps the suite hermetic).
 process.env.KEYCLOAK_URL ??= '';
+// Hermetic telemetry: empty OTEL endpoint = dormant path (no collector needed,
+// ADR-012 12a). A developer .env that enables telemetry cannot leak in.
+process.env.OTEL_EXPORTER_OTLP_ENDPOINT ??= '';
 
 export async function setup(): Promise<void> {
   const { seedDatabase } = await import('../src/db/seed.js');

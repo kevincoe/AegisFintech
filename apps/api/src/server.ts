@@ -9,6 +9,7 @@ import { sweepExpiredComplianceHolds } from './modules/trading/hold-expiry.js';
 import { relayOutboxEvents } from './domain/outbox/relay.js';
 import { closeOutboxEventPublisher } from './domain/outbox/publisher.js';
 import { purgeExpiredIdempotencyRecords } from './core/retention.js';
+import { initTelemetry, type Telemetry } from './core/telemetry.js';
 
 /**
  * ADR-005: hourly retention sweep — idempotency keys honor a finite window
@@ -80,6 +81,7 @@ function runOutboxRelaySafely(): void {
 // ============================================================================
 const scheduledTasks: NodeJS.Timeout[] = [];
 let app: FastifyInstance | null = null;
+let telemetry: Telemetry | null = null;
 let shuttingDown = false;
 
 function schedule(task: () => void, intervalMs: number): void {
@@ -99,6 +101,9 @@ async function shutdown(signal: string): Promise<void> {
   try {
     await app?.close(); // drains in-flight requests; onClose hooks close Redis
     await closeOutboxEventPublisher(); // closes the outbox broker bridge
+    // ADR-012 §9: flush buffered telemetry AFTER drain + relay stop, so the
+    // last spans describe a fully-closed process (never a half-closed one).
+    await telemetry?.forceFlush();
     await queryClient.end(); // closes the PostgreSQL pool
     console.log('✅ Graceful shutdown complete.');
     process.exit(0);
@@ -109,6 +114,10 @@ async function shutdown(signal: string): Promise<void> {
 }
 
 async function bootstrap(): Promise<void> {
+  // ADR-012 §9: register the telemetry SDK before any work, so the pipeline is
+  // live before the first request. No-op (dormant) when no endpoint is set.
+  telemetry = initTelemetry();
+
   await seedDatabase();
   const instance = await buildApp({ logger: true });
   app = instance;
