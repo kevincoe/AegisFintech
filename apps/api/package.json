@@ -16,19 +16,19 @@
   },
   "dependencies": {
     "@aegis/shared": "*",
-    "@fastify/cors": "^10.0.2",
-    "@fastify/rate-limit": "^11.3.0",
-    "drizzle-orm": "^0.39.3",
-    "fastify": "^5.2.1",
+    "@fastify/cors": "^11.4.3",
+    "@fastify/rate-limit": "^11.3.1",
+    "drizzle-orm": "^0.45.4",
+    "fastify": "^5.12.10",
     "ioredis": "^6.2.0",
     "jose": "^6.0.0",
-    "postgres": "^3.4.5",
-    "zod": "^3.24.2"
+    "postgres": "^4.4.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^22.13.4",
-    "tsx": "^4.19.2",
-    "typescript": "^5.8.2",
-    "vitest": "^3.0.6"
+    "@types/node": "^24.19.5",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
   }
 }
