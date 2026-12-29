@@ -230,10 +230,34 @@ Each phase lands with green `npm run typecheck && npm test`, per `AGENTS.md` §2
    `forceFlush` ordered after drain + relay stop in graceful shutdown. Live
    smoke: a telemetry-enabled instance boots, serves /health + /ready, and
    shuts down cleanly against an unreachable collector.
-2. **Phase 12b — Fastify auto-instrumentation.** Register `@fastify/otel`
-   **before** route definitions (its documented requirement); attach
-   `traceparent` handling and `trace_id`/`span_id` to logs. `x-request-id`
-   contract untouched.
+2. **Phase 12b — Fastify auto-instrumentation. ✅ DONE.** Register
+   `@fastify/otel` **before** route definitions (its documented requirement);
+   attach `traceparent` handling and `trace_id`/`span_id` to logs.
+   `x-request-id` contract untouched. *Gate: hermetic suite against the
+   in-memory exporter (no collector), per the testing strategy below.* —
+   Shipped: `@fastify/otel` registered through the NodeSDK instrumentation
+   list with `registerOnInitialization: true` — Fastify 5 publishes the
+   `fastify.initialization` diagnostics channel inside the `Fastify()`
+   factory, so the plugin binds before `buildApp` registers a single route;
+   the "before routes" requirement is satisfied by construction (no
+   hand-registration in app.ts). The W3C trace-context + baggage propagator
+   is pinned explicitly (`createTracePropagator`; sdk-node@0.303.0 already
+   defaults to this composite — explicit per the pinning discipline, stable
+   across upgrades). Instrumentation is gated on `OTEL_TRACES_ENABLED`; the
+   test-only dep `@opentelemetry/sdk-trace` (exact `3.2.0`) backs the
+   in-memory exporter. `trace_id`/`span_id` join every log line via the pino
+   mixin `otelLogMixin`, wired only when telemetry is enabled — dormant log
+   output is byte-identical to 12a, and `x-request-id` (header in, header
+   out, `reqId` in logs) is untouched. Proven by: a ledger-posting SERVER
+   span with valid trace context; an inbound `traceparent` CONTINUING the
+   trace; a span-attribute PII redaction scan (security regression); mixin
+   unit tests; and a live smoke where a sent `traceparent` reappeared as the
+   log line's `trace_id` beside `reqId`. **Carry-forward:** `url.path`
+   carries the FULL request URL including the query string — the 12c
+   redaction processor must scrub query values (or normalize `url.path` via
+   the plugin's `requestHook`); hook-level spans are on by default
+   (`instrumentHooks`) — probe-path `ignorePaths` and volume controls land
+   with 12f sampling.
 3. **Phase 12c — PII redaction processor + security regression tests.** The
    allowlist and the redaction boundary land *with* the tests that prove them,
    not after. Mandatory per `AGENTS.md` §1.4.4.

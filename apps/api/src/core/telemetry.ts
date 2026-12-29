@@ -1,18 +1,30 @@
+import { context, trace } from '@opentelemetry/api';
 import { NodeSDK, type NodeSDKConfiguration } from '@opentelemetry/sdk-node';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
 import { OTLPMetricExporter } from '@opentelemetry/exporter-metrics-otlp-http';
 import { PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
+import {
+  CompositePropagator,
+  W3CTraceContextPropagator,
+  W3CBaggagePropagator,
+} from '@opentelemetry/core';
+import { FastifyOtelInstrumentation } from '@fastify/otel';
 import { env } from '../config/env.js';
 
 /**
- * ADR-012 — Phase 12a: OpenTelemetry SDK bootstrap.
+ * ADR-012 — Phases 12a–12b: OpenTelemetry SDK bootstrap + Fastify
+ * auto-instrumentation.
  *
- * ZERO behavior change: this registers the Node SDK with service resource
- * attributes and env-gated OTLP HTTP exporters, but registers NO
- * instrumentation yet (@fastify/otel lands in 12b), so no spans are emitted.
- * The pipeline is plumbed and dormant — `forceFlush` is wired into graceful
- * shutdown (ADR-012 §9) so buffered telemetry survives a deploy.
+ * 12a registered the SDK pipeline (resource + env-gated OTLP exporters); 12b
+ * wires @fastify/otel (through the SDK's instrumentation list) and pins the
+ * W3C trace-context + baggage propagator, so with an endpoint configured every
+ * request produces spans, an inbound `traceparent` continues the trace, and
+ * log lines carry trace_id/span_id (the mixin below) — trace context JOINS,
+ * never replaces, the x-request-id correlation (ADR-012 §3). The module stays
+ * dormant — zero behavior change — when OTEL_EXPORTER_OTLP_ENDPOINT is absent:
+ * no SDK, no instrumentation, no spans, no mixin. `forceFlush` is wired into
+ * graceful shutdown (ADR-012 §9) so buffered telemetry survives a deploy.
  *
  * Failure behavior (ADR-012 §8):
  *   - INVALID config crashes boot — enforced upstream by env.ts (zod fail-fast),
@@ -50,6 +62,61 @@ export function otlpUrl(base: string, signal: 'traces' | 'metrics'): string {
 }
 
 /**
+ * ADR-012 §3 — W3C trace-context + baggage propagator. sdk-node@0.303.0
+ * already defaults to this exact composite, but the ADR's pinning discipline
+ * wants deterministic, upgrade-stable wiring: an explicit propagator survives
+ * an SDK upgrade that might change the default. Without a propagator an
+ * inbound `traceparent` would not continue the trace and outbound calls would
+ * not inject it.
+ *
+ * Exported for the hermetic 12b suite (tests build their own NodeSDK against
+ * an in-memory exporter and reuse the PRODUCTION wiring — they pin what ships,
+ * not a lookalike).
+ */
+export function createTracePropagator(): CompositePropagator {
+  return new CompositePropagator({
+    propagators: [new W3CTraceContextPropagator(), new W3CBaggagePropagator()],
+  });
+}
+
+/**
+ * ADR-012 Phase 12b — Fastify auto-instrumentation. `registerOnInitialization`
+ * binds the plugin to every Fastify instance through the
+ * `fastify.initialization` diagnostics channel: Fastify 5 publishes that
+ * channel synchronously inside the `Fastify()` factory — BEFORE any route is
+ * registered — so the routes defined in buildApp are instrumented with no
+ * hand-registration in app.ts. The plugin's documented "register before route
+ * definitions" requirement is satisfied by construction, and the binding rides
+ * the same SDK lifecycle that owns the exporters.
+ *
+ * Exported for the hermetic 12b suite (same reason as createTracePropagator).
+ */
+export function createFastifyInstrumentation(): FastifyOtelInstrumentation {
+  return new FastifyOtelInstrumentation({ registerOnInitialization: true });
+}
+
+/**
+ * ADR-012 Phase 12b — pino mixin attaching the active span's ids to every log
+ * line. @fastify/otel activates the request span for the whole dispatch
+ * (context.with), so request-scoped logs — and anything they await — carry
+ * trace_id/span_id and join the trace. Returns {} when no span is active; the
+ * mixin is only wired into the logger when telemetry is enabled (app.ts), so
+ * dormant deployments never pay for it and non-request log lines (boot,
+ * shutdown) simply get no trace fields.
+ */
+export function otelLogMixin(): Record<string, string> {
+  const span = trace.getSpan(context.active());
+  if (span == null) return {};
+  const { traceId, spanId } = span.spanContext();
+  return { trace_id: traceId, span_id: spanId };
+}
+
+/** The telemetry handle registered by initTelemetry; null before boot. */
+export function getTelemetry(): Telemetry | null {
+  return telemetry;
+}
+
+/**
  * Registers the Node SDK (when an endpoint is configured) and returns the
  * telemetry handle. Idempotent — repeated calls return the same handle.
  */
@@ -70,6 +137,16 @@ export function initTelemetry(): Telemetry {
 
   const config: Partial<NodeSDKConfiguration> = {
     resource: resourceFromAttributes({ 'service.name': env.OTEL_SERVICE_NAME }),
+    // ADR-012 §3 — trace context JOINs (never replaces) the x-request-id
+    // correlation: an inbound `traceparent` continues the trace and outbound
+    // calls inject it. Pinned explicitly rather than leaning on the SDK
+    // default (see createTracePropagator) — deterministic across upgrades.
+    textMapPropagator: createTracePropagator(),
+    // ADR-012 Phase 12b — Fastify auto-instrumentation, registered through the
+    // SDK so the tracer provider is wired by the same lifecycle that owns the
+    // exporters. Gated on OTEL_TRACES_ENABLED: traces off => no spans => the
+    // plugin (and its per-request work) stays out of the hot path.
+    instrumentations: env.OTEL_TRACES_ENABLED ? [createFastifyInstrumentation()] : [],
   };
 
   // Per-signal gates (ADR-012 §8): the endpoint is the master switch; these

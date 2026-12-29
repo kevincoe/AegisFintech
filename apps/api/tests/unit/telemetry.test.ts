@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { initTelemetry, otlpUrl } from '../../src/core/telemetry.js';
+import { context, trace } from '@opentelemetry/api';
+import { StackContextManager, TracerProvider } from '@opentelemetry/sdk-trace';
+import {
+  getTelemetry,
+  initTelemetry,
+  otlpUrl,
+  otelLogMixin,
+} from '../../src/core/telemetry.js';
 
 /**
  * ADR-012 Phase 12a — telemetry bootstrap, hermetic (no collector).
@@ -36,5 +43,41 @@ describe('ADR-012 — telemetry bootstrap (12a, dormant path)', () => {
     expect(otlpUrl('http://localhost:4318', 'metrics')).toBe('http://localhost:4318/v1/metrics');
     // A trailing slash on the base is normalized (no double slash).
     expect(otlpUrl('http://localhost:4318/', 'traces')).toBe('http://localhost:4318/v1/traces');
+  });
+});
+
+describe('ADR-012 — Phase 12b: log-correlation mixin + telemetry handle', () => {
+  // The global API starts with a NoopContextManager (context.with is a
+  // passthrough), so the mixin would never see an active span. NodeSDK
+  // registers a real one at start(); the unit test registers sdk-trace's
+  // StackContextManager to get genuine propagation without booting an SDK.
+  context.setGlobalContextManager(new StackContextManager());
+
+  it('otelLogMixin attaches the active span ids (trace_id/span_id)', () => {
+    const provider = new TracerProvider();
+    const span = provider.getTracer('unit').startSpan('mixin-probe');
+
+    // Mirrors what @fastify/otel does for a whole request dispatch: the span
+    // is the active context, so the pino mixin picks it up on every line.
+    context.with(trace.setSpan(context.active(), span), () => {
+      expect(otelLogMixin()).toEqual({
+        trace_id: span.spanContext().traceId,
+        span_id: span.spanContext().spanId,
+      });
+    });
+
+    span.end();
+  });
+
+  it('otelLogMixin is empty when no span is active (dormant / non-request logs)', () => {
+    expect(otelLogMixin()).toEqual({});
+  });
+
+  it('getTelemetry exposes the handle initTelemetry registered (dormant in hermetic env)', () => {
+    const telemetry = initTelemetry();
+    expect(getTelemetry()).toBe(telemetry);
+    // The hermetic env pins OTEL_EXPORTER_OTLP_ENDPOINT='' — the handle is
+    // the dormant one, so app.ts wires no mixin and log output is unchanged.
+    expect(getTelemetry()?.isEnabled).toBe(false);
   });
 });
