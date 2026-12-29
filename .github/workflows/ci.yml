@@ -1,5 +1,9 @@
 name: CI
 
+# All Actions are pinned to full-length commit SHAs (CodeQL
+# actions/unpinned-tag — supply-chain immutability); Dependabot's
+# github-actions ecosystem maintains the pins (see .github/dependabot.yml).
+#
 # ADR-010 §4 / AGENTS.md §3 (Definition of Done): typecheck + full suite +
 # build on every PR and on main. The suite is hermetic by design (ADR-011 /
 # ADR-012): tests start their own OIDC issuer per file, telemetry stays
@@ -44,8 +48,8 @@ jobs:
       KEYCLOAK_URL: ""
       OTEL_EXPORTER_OTLP_ENDPOINT: ""
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -58,9 +62,9 @@ jobs:
     name: secret scan (gitleaks)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@v2
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

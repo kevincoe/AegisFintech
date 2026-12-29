@@ -23,7 +23,9 @@ updates:
           - "minor"
           - "patch"
 
-  # CI action pins.
+  # CI action pins — maintained as full-length commit SHAs (CodeQL
+  # actions/unpinned-tag; supply-chain immutability). Dependabot bumps the
+  # SHAs when new releases land.
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
