@@ -2,7 +2,9 @@
 
 > **Historical record** — written during the study-case era. Framing superseded
 > by [ADR-010](./010-platform-direction.md); the technical decisions herein remain
-> valid unless explicitly replaced by a later production ADR.
+> valid unless explicitly replaced by a later production ADR. The authentication
+> posture herein (hand-rolled HS256 JWTs) was explicitly replaced by
+> [ADR-011](./011-keycloak-oidc-strangler-migration.md) — the API is now an OIDC resource server.
 
 ## Status
 
