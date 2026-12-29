@@ -7,6 +7,7 @@ import rateLimit from '@fastify/rate-limit';
 import { env } from './config/env.js';
 import { db } from './db/index.js';
 import { globalErrorHandler } from './core/errors.js';
+import { getTelemetry, otelLogMixin } from './core/telemetry.js';
 import { incrementCounter } from './core/metrics.js';
 import { authRoutes } from './modules/auth/routes.js';
 import { accountRoutes } from './modules/accounts/routes.js';
@@ -30,10 +31,22 @@ declare module 'fastify' {
 }
 
 export async function buildApp(options?: { logger?: boolean }): Promise<FastifyInstance> {
+  // ADR-012 §12b — when the OTel SDK is live, every log line emitted during a
+  // request dispatch carries trace_id/span_id: @fastify/otel activates the
+  // request span for the whole dispatch and the pino mixin below reads it.
+  // Dormant telemetry (no endpoint) => no mixin => log lines are byte-identical
+  // to the pre-12b output. server.ts runs initTelemetry() before buildApp(),
+  // so the handle is always resolved by this point in the real boot order.
+  const loggerEnabled = options?.logger ?? env.NODE_ENV === 'development';
+  const telemetryEnabled = getTelemetry()?.isEnabled ?? false;
+
   const app = Fastify({
-    logger: options?.logger ?? env.NODE_ENV === 'development',
+    logger: loggerEnabled ? (telemetryEnabled ? { mixin: otelLogMixin } : true) : false,
     // ADR-009: correlation ID — adopt the inbound x-request-id or mint one.
     // pino automatically includes request.id in every request-scoped log line.
+    // ADR-012 §12b: the trace context JOINS this contract — x-request-id is
+    // untouched (header in, header out, id in logs); trace_id/span_id are
+    // additive fields for correlating with the span timeline.
     genReqId: (request) => {
       const incoming = request.headers['x-request-id'];
       return typeof incoming === 'string' && incoming.length > 0 && incoming.length <= 128
