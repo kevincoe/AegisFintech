@@ -55,14 +55,18 @@ const EnvSchema = z.object({
   REDIS_URL: isProduction
     ? z.string().min(1, 'REDIS_URL is mandatory in production')
     : z.string().optional(),
-  // ADR-011: Keycloak OIDC issuer. When set, the API dual-accepts tokens from
-  // it (JWKS RS256 verification) alongside the legacy HS256 path — the
-  // strangler migration. Unset/empty = legacy-only mode (hermetic tests stay
-  // Keycloak-free). Production will make this mandatory (Phase 1c-4).
-  KEYCLOAK_URL: z
-    .union([z.literal(''), z.string().url()])
-    .optional()
-    .transform((value) => (value && value.length > 0 ? value : undefined)),
+  // ADR-011: Keycloak OIDC issuer. The API is an OIDC resource server — it
+  // verifies access tokens against this realm's JWKS (RS256, issuer-pinned,
+  // fail-closed; core/identity.ts). Mandatory in production (no default) so a
+  // misconfigured deployment fails boot rather than 401-ing every request.
+  // Unset/empty in dev/test leaves OIDC verification unconfigured (hermetic
+  // tests stay Keycloak-free; authenticated requests fail closed with 401).
+  KEYCLOAK_URL: isProduction
+    ? z.string().url('KEYCLOAK_URL is mandatory in production (no default)')
+    : z
+        .union([z.literal(''), z.string().url()])
+        .optional()
+        .transform((value) => (value && value.length > 0 ? value : undefined)),
   // Expected `azp` (authorized party) for Keycloak access tokens — the client
   // the SPA/tests authenticate through. Unset = accept any client of the realm.
   KEYCLOAK_CLIENT_ID: z
