@@ -29,7 +29,7 @@ import {
   users,
 } from '../../db/schema.js';
 import { AppError } from '../../core/errors.js';
-import { requireAuth } from '../../core/auth.js';
+import { requireAuth, requireRole } from '../../core/auth.js';
 import { executeIdempotent } from '../../core/idempotency.js';
 import {
   calculateBrokerageFee,
@@ -547,7 +547,10 @@ export async function crmRoutes(app: FastifyInstance): Promise<void> {
    */
   app.post(
     '/api/compliance/restricted-securities',
-    { preHandler: [requireAuth] },
+    // ADR-013: the Gate 2 restricted-securities list is a GLOBAL compliance
+    // control — it blocks EVERY customer's trading in the symbol. Staff-only;
+    // a customer must never be able to add or lift a blackout.
+    { preHandler: [requireAuth, requireRole('compliance', 'ops', 'admin')] },
     async (request) => {
       const userId = request.authUser!.id;
       const body = UpsertRestrictedSecurityInputSchema.parse(request.body);
@@ -640,7 +643,10 @@ export async function crmRoutes(app: FastifyInstance): Promise<void> {
    */
   app.post(
     '/api/compliance/overrides/:orderId/resolve',
-    { preHandler: [requireAuth] },
+    // ADR-013: supervisory sign-off settles money through the ledger, so it is
+    // staff-only — plus separation of duties (the officer may not own the
+    // order) enforced inside the handler below.
+    { preHandler: [requireAuth, requireRole('compliance', 'ops', 'admin')] },
     async (request, reply) => {
       const officerId = request.authUser!.id;
       const { orderId } = request.params as { orderId: string };
@@ -693,6 +699,17 @@ export async function crmRoutes(app: FastifyInstance): Promise<void> {
               'INVALID_ORDER_STATE',
               `Order is not awaiting compliance approval (current status: ${order?.status ?? 'UNKNOWN'}).`,
               400
+            );
+          }
+
+          // ADR-013: separation of duties — the supervisory officer resolving an
+          // override must not be the order's owner. A hold exists so an INDEPENDENT
+          // officer reviews it; self-approval of one's own order defeats the control.
+          if (order.userId === officerId) {
+            throw new AppError(
+              'FORBIDDEN',
+              'Separation of duties: a compliance officer cannot resolve an override on an order they own.',
+              403
             );
           }
 
