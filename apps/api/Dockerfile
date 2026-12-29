@@ -18,7 +18,7 @@
 #   docker build -f apps/api/Dockerfile -t aegis-api .
 
 # ---------- Stage 1: dependency install + typecheck gate ----------
-FROM node:24-slim AS build
+FROM node:26-slim AS build
 WORKDIR /repo
 
 # Workspace manifests first — the dependency layer caches independently of
@@ -38,7 +38,7 @@ COPY . .
 RUN npm run build
 
 # ---------- Stage 2: pruned runtime ----------
-FROM node:24-slim AS runtime
+FROM node:26-slim AS runtime
 WORKDIR /repo
 ENV NODE_ENV=production
 
