@@ -75,6 +75,19 @@ const EnvSchema = z.object({
   CORS_ORIGIN: isProduction
     ? z.string().min(1, 'CORS_ORIGIN is mandatory in production (comma-separated allowlist)')
     : z.string().default('http://localhost:5173'),
+  // ADR-010 §4 (Phase 1d): trust X-Forwarded-* headers from the reverse proxy
+  // in front of the API (the production topology serves the SPA via nginx,
+  // which proxies /api — see infra/docker/nginx.conf). Without this, request.ip
+  // is the proxy container's address and EVERY client shares one rate-limit
+  // bucket. Only enable when the API is reachable exclusively through the
+  // proxy: a directly-exposed API with this on lets clients spoof XFF and
+  // bypass per-IP limits. Default false = fail-closed (dev/test connect
+  // directly). Parsed as an explicit enum — never Boolean(string), which would
+  // turn the literal 'false' into true.
+  TRUST_PROXY: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((value) => value === 'true'),
   // ADR-010: demo customers (Alice/Bob fixtures) are test/dev infrastructure
   // only — production never seeds them. Integration tests enable this via
   // vitest's hermetic env.

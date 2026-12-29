@@ -1,0 +1,46 @@
+version: 2
+
+# Dependency hygiene (ADR-010 §4, Phase 1d). Weekly cadence, grouped
+# minor/patch npm PRs to keep review load lean.
+#
+# EXCEPTION — the OpenTelemetry set is EXACT-PINNED by ADR-012 with a clean
+# `npm ls` peer gate: upgrades are deliberate, peer-matrix-validated phase
+# work (12a/12b...), never an automated bump. Dependabot must not touch it.
+
+updates:
+  # npm workspaces (root manifest covers apps/* + packages/*).
+  - package-ecosystem: npm
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "@opentelemetry/*"
+      - dependency-name: "@fastify/otel"
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  # CI action pins — maintained as full-length commit SHAs (CodeQL
+  # actions/unpinned-tag; supply-chain immutability). Dependabot bumps the
+  # SHAs when new releases land.
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+
+  # Base images — Dockerfiles and the compose service images.
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: "/apps/api"
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: "/apps/web"
+    schedule:
+      interval: weekly

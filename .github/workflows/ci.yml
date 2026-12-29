@@ -1,0 +1,70 @@
+name: CI
+
+# All Actions are pinned to full-length commit SHAs (CodeQL
+# actions/unpinned-tag — supply-chain immutability); Dependabot's
+# github-actions ecosystem maintains the pins (see .github/dependabot.yml).
+#
+# ADR-010 §4 / AGENTS.md §3 (Definition of Done): typecheck + full suite +
+# build on every PR and on main. The suite is hermetic by design (ADR-011 /
+# ADR-012): tests start their own OIDC issuer per file, telemetry stays
+# dormant, and the rate limiter runs in-process — only PostgreSQL is needed
+# as a service container.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: typecheck + test + build
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: aegis
+          POSTGRES_PASSWORD: aegis_dev_password
+          POSTGRES_DB: aegis_fintech
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U aegis -d aegis_fintech"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      # Hermetic pins mirroring apps/api/vitest.config.ts: no Redis (in-process
+      # limiter), no Keycloak (local test issuer), no OTLP endpoint (dormant
+      # telemetry) — CI never needs infra beyond PostgreSQL.
+      REDIS_URL: ""
+      KEYCLOAK_URL: ""
+      OTEL_EXPORTER_OTLP_ENDPOINT: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx vitest run --root apps/api
+      - run: npm run build
+
+  secret-scan:
+    name: secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
