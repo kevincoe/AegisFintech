@@ -37,7 +37,11 @@ describe('Aegis FinTech — ADR-005 Storage-Layer Invariants & Reversals', () =>
     try {
       await run();
     } catch (err) {
-      expect((err as { code?: string }).code, `expected SQLSTATE ${sqlState}`).toBe(sqlState);
+      // drizzle-orm >= 0.45 wraps driver failures in DrizzleQueryError, so the
+      // Postgres SQLSTATE lives on `cause` rather than the thrown error itself.
+      const state =
+        (err as { code?: string }).code ?? (err as { cause?: { code?: string } }).cause?.code;
+      expect(state, `expected SQLSTATE ${sqlState}`).toBe(sqlState);
       return;
     }
     throw new Error(`Expected SQLSTATE ${sqlState}, but the operation succeeded.`);

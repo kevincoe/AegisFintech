@@ -62,7 +62,8 @@ export function globalErrorHandler(
     reply.status(400).send({
       error: {
         code: 'VALIDATION_ERROR',
-        message: error.errors.map((e) => `${e.path.join('.') || 'input'}: ${e.message}`).join('; '),
+        // Zod 4 renamed the `errors` alias to `issues` (the canonical array).
+        message: error.issues.map((e) => `${e.path.join('.') || 'input'}: ${e.message}`).join('; '),
         details: error.flatten().fieldErrors,
       },
     });
