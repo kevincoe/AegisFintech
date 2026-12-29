@@ -41,9 +41,8 @@ const EnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().default(3333),
   DATABASE_URL: isProduction
-    ? z.string().url('DATABASE_URL must be a valid PostgreSQL connection string')
+    ? z.url('DATABASE_URL must be a valid PostgreSQL connection string')
     : z
-        .string()
         .url('DATABASE_URL must be a valid PostgreSQL connection string')
         .default('postgresql://aegis:aegis_dev_password@localhost:5432/aegis_fintech'),
   // ADR-011: no JWT signing secret — the IdP owns signing; the API verifies
@@ -62,9 +61,9 @@ const EnvSchema = z.object({
   // Unset/empty in dev/test leaves OIDC verification unconfigured (hermetic
   // tests stay Keycloak-free; authenticated requests fail closed with 401).
   KEYCLOAK_URL: isProduction
-    ? z.string().url('KEYCLOAK_URL is mandatory in production (no default)')
+    ? z.url('KEYCLOAK_URL is mandatory in production (no default)')
     : z
-        .union([z.literal(''), z.string().url()])
+        .union([z.literal(''), z.url()])
         .optional()
         .transform((value) => (value && value.length > 0 ? value : undefined)),
   // Expected `azp` (authorized party) for Keycloak access tokens — the client
@@ -106,9 +105,9 @@ const EnvSchema = z.object({
   // ==========================================================================
   OTEL_SERVICE_NAME: z.string().min(1).default('aegis-api'),
   OTEL_EXPORTER_OTLP_ENDPOINT: isProduction
-    ? z.string().url('OTEL_EXPORTER_OTLP_ENDPOINT is mandatory in production (no default)')
+    ? z.url('OTEL_EXPORTER_OTLP_ENDPOINT is mandatory in production (no default)')
     : z
-        .union([z.literal(''), z.string().url()])
+        .union([z.literal(''), z.url()])
         .optional()
         .transform((value) => (value && value.length > 0 ? value : undefined)),
   // Per-signal gates: the endpoint is the master switch; these disable a single
