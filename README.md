@@ -67,6 +67,40 @@ npm run dev
 
 ---
 
+## Deployment
+
+The full stack (PostgreSQL, Redis, Keycloak, API, web) boots from
+`docker compose` with one command per profile (ADR-010 §4):
+
+| Flow | Command | What runs |
+| --- | --- | --- |
+| Dev infra (host-side `npm run dev`) | `npm run db:up` | PostgreSQL, Redis, dev Keycloak |
+| Full containerized dev | `docker compose --profile dev up -d` | + `api-dev` / `web-dev` (source-mounted watch mode; web :5173, API :3333) |
+| Staging / prod (dedicated VM) | `docker compose --profile prod up -d --build` | Built images: Keycloak (`start` mode, Postgres-backed), API, nginx-served web (single origin, :80) |
+
+Production notes:
+
+- **`.env` contract.** staging/prod fail fast without `CORS_ORIGIN` and
+  `KEYCLOAK_ADMIN_PASSWORD` (compose `:?` interpolation — no secret defaults),
+  and the OTLP endpoint is mandatory (env.ts fail-fast, ADR-012). See
+  [`.env.example`](./.env.example).
+- **Schema + realm.** `docker compose --profile prod run --rm api npm run db:push`
+  applies the idempotent schema; the `keycloak-bootstrap` service provisions
+  realm/clients/roles in-network (idempotent, no demo users — production never
+  seeds them).
+- **Topology.** The API is not exposed to the host — the nginx web container is
+  the single origin and proxies `/api` same-origin (that is what makes
+  `TRUST_PROXY=true` safe for per-IP rate limiting). TLS termination and the
+  browser-facing Keycloak route belong to the edge/LB (Phase 4 ops).
+- **k8s-ready seam.** Service discovery lives only in compose/nginx infra
+  config — a Kubernetes migration re-platforms those files, not the code.
+- **Images.** Multi-stage builds (ADR-010 §4): the API image gates on the
+  monorepo typecheck and runs the TS-native runtime (`node --import tsx`,
+  node as PID 1); the web image bakes the Vite build into nginx:alpine with
+  SPA fallback + SSE-friendly `/api` proxy.
+
+---
+
 ## Security & Compliance Posture
 
 - **Identity ([ADR-011](./docs/adr/011-keycloak-oidc-strangler-migration.md)).**

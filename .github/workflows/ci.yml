@@ -1,0 +1,63 @@
+name: CI
+
+# ADR-010 §4 / AGENTS.md §3 (Definition of Done): typecheck + full suite +
+# build on every PR and on main. The suite is hermetic by design (ADR-011 /
+# ADR-012): tests start their own OIDC issuer per file, telemetry stays
+# dormant, and the rate limiter runs in-process — only PostgreSQL is needed
+# as a service container.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: typecheck + test + build
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: aegis
+          POSTGRES_PASSWORD: aegis_dev_password
+          POSTGRES_DB: aegis_fintech
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U aegis -d aegis_fintech"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      # Hermetic pins mirroring apps/api/vitest.config.ts: no Redis (in-process
+      # limiter), no Keycloak (local test issuer), no OTLP endpoint (dormant
+      # telemetry) — CI never needs infra beyond PostgreSQL.
+      REDIS_URL: ""
+      KEYCLOAK_URL: ""
+      OTEL_EXPORTER_OTLP_ENDPOINT: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx vitest run --root apps/api
+      - run: npm run build
+
+  secret-scan:
+    name: secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -8,7 +8,11 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': {
-        target: 'http://localhost:3333',
+        // Dev-tooling seam (ADR-010 §4): the host default keeps `npm run
+        // dev:web` working untouched; the compose `dev` profile overrides it
+        // to the in-network API service name. Not app runtime config — the
+        // production SPA uses relative fetch() behind the nginx proxy.
+        target: process.env.API_PROXY_TARGET ?? 'http://localhost:3333',
         changeOrigin: true,
       },
     },

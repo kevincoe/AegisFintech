@@ -41,6 +41,12 @@ export async function buildApp(options?: { logger?: boolean }): Promise<FastifyI
   const telemetryEnabled = getTelemetry()?.isEnabled ?? false;
 
   const app = Fastify({
+    // ADR-010 §4 (Phase 1d): behind the nginx reverse proxy, request.ip is
+    // the proxy container's address unless X-Forwarded-* is trusted — the
+    // rate limiter would share one bucket across all clients. Fail-closed
+    // (default false); only set in topologies where the API is reachable
+    // exclusively through the proxy. See env.ts TRUST_PROXY.
+    trustProxy: env.TRUST_PROXY,
     logger: loggerEnabled ? (telemetryEnabled ? { mixin: otelLogMixin } : true) : false,
     // ADR-009: correlation ID — adopt the inbound x-request-id or mint one.
     // pino automatically includes request.id in every request-scoped log line.

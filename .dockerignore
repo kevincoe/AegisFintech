@@ -1,0 +1,13 @@
+# ADR-010 §4 (Phase 1d) — Docker build context hygiene.
+# Both images build from the REPO ROOT (npm workspaces layout), so this file
+# governs both contexts. Everything here is either secret material, build
+# output reproducible inside the image, or not needed at runtime.
+.git
+.github
+**/node_modules
+**/dist
+**/coverage
+.env
+.env.*
+*.log
+docs

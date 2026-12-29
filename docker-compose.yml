@@ -1,3 +1,28 @@
+# Aegis FinTech — deployment topology (ADR-010 §4, Phase 1d).
+#
+# PROFILES (one-command flows, AGENTS.md §2.4):
+#   (none)          postgres + redis — shared infrastructure.
+#   npm run db:up   starts postgres + redis + the dev Keycloak by explicit
+#                   service name (service names bypass profile gating) — the
+#                   infra set for host-side `npm run dev`, unchanged behavior.
+#   dev             full containerized dev stack (dev Keycloak + source-mounted
+#                   api-dev/web-dev in watch mode):
+#                     docker compose --profile dev up -d
+#   staging / prod  production stack (built images + Keycloak in `start` mode,
+#                   Postgres-backed) on a dedicated VM:
+#                     docker compose --profile prod up -d --build
+#                   then: docker compose --profile prod run --rm api npm run db:push
+#                   (realm/client/role provisioning is the one-shot
+#                   keycloak-bootstrap service — in-network, idempotent).
+#
+# Service discovery lives HERE (infra config), never in app code — ADR-010 §4:
+# containers reach each other by service name, so a Kubernetes migration
+# re-platforms this file, not the code.
+#
+# .env contract: see .env.example. staging/prod FAIL FAST without
+# CORS_ORIGIN + KEYCLOAK_ADMIN_PASSWORD (:? interpolation below — no secret
+# defaults on the production path).
+
 services:
   postgres:
     image: postgres:17-alpine
@@ -5,7 +30,10 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: aegis
-      POSTGRES_PASSWORD: aegis_dev_password
+      # Dev default is a documented local convenience (public in-repo dev
+      # password). staging/prod MUST set POSTGRES_PASSWORD in .env — the data
+      # volume initializes once, so a fresh prod VM gets the .env value.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aegis_dev_password}
       POSTGRES_DB: aegis_fintech
     ports:
       - "5432:5432"
@@ -31,15 +59,15 @@ services:
       timeout: 3s
       retries: 10
 
-  # ADR-011: Keycloak — the OIDC identity provider. Dev mode (start-dev) for
-  # local compose; production re-platforms with `start`, an external DB, TLS
-  # and KC_HOSTNAME (Phase 1d/ops). Realm, clients and roles are provisioned
-  # idempotently by `npm run kc:bootstrap` (infra/keycloak/bootstrap-realm.mjs)
-  # once the container is healthy.
+  # ADR-011: Keycloak — the OIDC identity provider, DEV flavor (start-dev).
+  # Profile-gated so the production stack never carries a dev-mode IdP with a
+  # default admin password on host ports. Started by `npm run db:up` via
+  # explicit service name (profiles don't gate explicit names).
   keycloak:
     image: quay.io/keycloak/keycloak:26.4
     container_name: aegis_fintech_keycloak
     restart: unless-stopped
+    profiles: ["dev"]
     command: ["start-dev", "--http-port=8080"]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: aegis-admin
@@ -50,13 +78,199 @@ services:
       - "9000:9000"
     healthcheck:
       # TCP probe on the main HTTP port (no curl in the UBI-based image).
-      # Real realm readiness is gated by `npm run kc:bootstrap`, which polls
+      # Real realm readiness is gated by the bootstrap script, which polls
       # the token endpoint before provisioning.
       test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/8080"]
       interval: 5s
       timeout: 3s
       retries: 30
       start_period: 40s
+
+  # Production Keycloak runs schema migrations at startup, but the DATABASE
+  # must pre-exist — this one-shot creates it (idempotent). A genuine failure
+  # is fail-visible: keycloak-prod's healthcheck never goes green.
+  keycloak-db-init:
+    image: postgres:17-alpine
+    container_name: aegis_fintech_keycloak_db_init
+    profiles: ["staging", "prod"]
+    restart: "no"
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:-aegis_dev_password}
+    entrypoint: ["sh", "-c", "createdb -h postgres -U aegis aegis_keycloak || true"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # ADR-011 production identity: `start` mode (real migrations, no dev-mode
+  # shortcuts), Postgres-backed, health-gated. NOT exposed to the host —
+  # browser OIDC traffic and TLS termination belong to the LB/VM edge (Phase
+  # 4 ops); in-network consumers (api, bootstrap) reach it by service name.
+  keycloak-prod:
+    image: quay.io/keycloak/keycloak:26.4
+    container_name: aegis_fintech_keycloak_prod
+    profiles: ["staging", "prod"]
+    restart: unless-stopped
+    command: ["start", "--http-port=8080"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: aegis-admin
+      # No secret default on the production path — compose fails fast.
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?KEYCLOAK_ADMIN_PASSWORD is required in .env for staging/prod}
+      KC_DB: postgres
+      KC_DB_URL_HOST: postgres
+      KC_DB_URL_DATABASE: aegis_keycloak
+      KC_DB_USERNAME: aegis
+      KC_DB_PASSWORD: ${POSTGRES_PASSWORD:-aegis_dev_password}
+      KC_HEALTH_ENABLED: "true"
+      # HTTP inside the network; TLS terminates at the edge proxy.
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+      KC_HOSTNAME: ${KC_HOSTNAME:-localhost}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      keycloak-db-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/8080"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 60s
+
+  # One-shot, idempotent realm/client/role provisioning over the compose
+  # network — the same script `npm run kc:bootstrap` runs from a checkout,
+  # aimed at the in-network production Keycloak. No host exposure needed.
+  keycloak-bootstrap:
+    image: node:24-slim
+    container_name: aegis_fintech_keycloak_bootstrap
+    profiles: ["staging", "prod"]
+    restart: "no"
+    volumes:
+      - ./infra/keycloak/bootstrap-realm.mjs:/bootstrap-realm.mjs:ro
+    command: ["node", "/bootstrap-realm.mjs"]
+    environment:
+      KEYCLOAK_URL: http://keycloak-prod:8080
+      KEYCLOAK_BOOTSTRAP_ADMIN_USER: aegis-admin
+      KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?KEYCLOAK_ADMIN_PASSWORD is required in .env for staging/prod}
+      # AEGIS_BOOTSTRAP_DEMO_USERS intentionally absent — production never
+      # seeds demo customers (ADR-010 §3).
+    depends_on:
+      keycloak-prod:
+        condition: service_healthy
+
+  # Production API — built image (ADR-010 §4 multi-stage; TS-native runtime,
+  # see apps/api/Dockerfile). NOT exposed to the host: the web container
+  # (nginx) is the single origin, which is what makes TRUST_PROXY=true safe.
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    container_name: aegis_fintech_api
+    profiles: ["staging", "prod"]
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "3333"
+      # Service-network URLs (infra wiring — never in app code, ADR-010 §4).
+      DATABASE_URL: postgresql://aegis:${POSTGRES_PASSWORD:-aegis_dev_password}@postgres:5432/aegis_fintech
+      REDIS_URL: redis://redis:6379
+      KEYCLOAK_URL: http://keycloak-prod:8080/realms/aegis
+      CORS_ORIGIN: ${CORS_ORIGIN:?CORS_ORIGIN is required in .env for staging/prod}
+      TRUST_PROXY: "true"
+      # ADR-012: the OTLP endpoint is the master switch — mandatory in
+      # production (env.ts fail-fast); passthrough, unset crashes boot by design.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-aegis-api}
+      OTEL_TRACES_ENABLED: ${OTEL_TRACES_ENABLED:-true}
+      OTEL_METRICS_ENABLED: ${OTEL_METRICS_ENABLED:-true}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      keycloak-prod:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3333/ready').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # Dev API — same image, source-mounted watch mode (the runtime is
+  # TS-native; only the sources are overlaid from the host).
+  api-dev:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    container_name: aegis_fintech_api_dev
+    profiles: ["dev"]
+    restart: unless-stopped
+    command: ["node", "--import", "tsx", "--watch", "src/server.ts"]
+    volumes:
+      - ./apps/api/src:/repo/apps/api/src
+      - ./packages/shared/src:/repo/packages/shared/src
+    environment:
+      NODE_ENV: development
+      PORT: "3333"
+      DATABASE_URL: postgresql://aegis:${POSTGRES_PASSWORD:-aegis_dev_password}@postgres:5432/aegis_fintech
+      REDIS_URL: redis://redis:6379
+      KEYCLOAK_URL: http://keycloak:8080/realms/aegis
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-false}
+      # OTEL endpoint unset => telemetry dormant (no collector needed in dev).
+    ports:
+      - "3333:3333"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+
+  # Production web — Vite build served by nginx with a same-origin /api
+  # reverse proxy (infra/docker/nginx.conf). The single origin; TLS
+  # terminates at the edge (Phase 4 ops).
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        # VITE_* config is baked at BUILD time (Vite semantics) — the
+        # browser-facing Keycloak URL, per environment.
+        VITE_KEYCLOAK_URL: ${VITE_KEYCLOAK_URL:-http://localhost:8080}
+        VITE_KEYCLOAK_REALM: ${VITE_KEYCLOAK_REALM:-aegis}
+        VITE_KEYCLOAK_CLIENT_ID: ${VITE_KEYCLOAK_CLIENT_ID:-aegis-web}
+    container_name: aegis_fintech_web
+    profiles: ["staging", "prod"]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  # Dev web — Vite dev server (the Dockerfile's `dev` target) with HMR over
+  # host-mounted sources; /api proxied to the in-network API.
+  web-dev:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      target: dev
+    container_name: aegis_fintech_web_dev
+    profiles: ["dev"]
+    restart: unless-stopped
+    volumes:
+      - ./apps/web:/repo/apps/web
+      - ./packages/shared:/repo/packages/shared
+    environment:
+      API_PROXY_TARGET: http://api-dev:3333
+    ports:
+      - "5173:5173"
+    depends_on:
+      api-dev:
+        condition: service_started
 
 volumes:
   aegis_pg_data:

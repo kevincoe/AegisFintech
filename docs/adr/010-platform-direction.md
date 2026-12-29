@@ -149,3 +149,77 @@ updated docs — the cadence that carried the hardening program.
   JVM service in the stack) — accepted for standards-based identity over
   bespoke auth maintenance. Full artifact removal loses the instant-demo
   affordance — test fixtures cover the development need instead.
+---
+
+## Amendment — Phase 1d implementation record (deployment + CI/CD)
+
+Phase 1d lands §4 (production Dockerfiles, Compose profiles) plus the CI/CD
+and dependency-hygiene surface. Decisions taken during implementation, with
+their rationale — this section is the record, not a rewrite of §4:
+
+1. **API runtime model: TS-native, deliberately.** The monorepo runs
+   TypeScript natively (`dev` = `tsx watch`, `start` = `node --import tsx`)
+   and `@aegis/shared` resolves to TS SOURCE (`main: src/index.ts`). A
+   compiled-JS image would require changing how every consumer resolves the
+   shared package (ripple: web dev flow, turbo graph) — which §4 does not
+   mandate. The image therefore ships source + tsx (promoted to a production
+   dependency) behind a pruned `npm ci --omit=dev` tree, with the monorepo
+   typecheck as the build gate: the image runs exactly what `npm start`
+   runs. Multi-stage, pruned deps, non-root (`USER node`), exec-form CMD so
+   node is PID 1 and SIGTERM reaches the graceful-shutdown path directly
+   (ADR-012 §9 ordering preserved). Trade-off accepted: the image carries
+   TS source and the dependency layer includes the web workspace's prod deps
+   (~592 MB total) — a workspace-scoped install or a compile/bundle step is
+   the documented future optimization, not a production prerequisite.
+2. **Web topology: nginx single origin.** Vite build baked into
+   `nginx:1.29-alpine` (pinned) serving `dist/` with SPA fallback, an
+   SSE-friendly (`proxy_buffering off`, long read timeouts — ADR-009 event
+   stream) same-origin `/api` proxy, and baseline security headers. The
+   SPA's `fetch()` calls are relative — no `VITE_API_URL` exists — so
+   production is one origin and the proxy target lives in infra config
+   (nginx.conf), exactly where the §4 k8s-ready seam puts it: an Ingress
+   replaces this layer, not a code change. `VITE_KEYCLOAK_*` is baked at
+   build time (Vite semantics) and passed per environment as build args.
+3. **`TRUST_PROXY` env flag.** Behind a reverse proxy, `request.ip` is the
+   proxy's address unless `X-Forwarded-*` is trusted — every client would
+   share one rate-limit bucket. The flag is fail-closed (default `false`,
+   parsed as an explicit enum — never `Boolean(string)`, which would turn
+   the literal `'false'` into `true`) and is set to `true` only by the
+   compose `api` service, where the API is host-unexposed and nginx is the
+   only origin. A directly-exposed API must keep it off (XFF spoofing =
+   per-IP limit bypass).
+4. **Compose profiles, verified semantics.** Default `up` = postgres +
+   redis. `npm run db:up` starts postgres + redis + the dev Keycloak by
+   EXPLICIT SERVICE NAME (explicit names bypass profile gating — verified
+   empirically), preserving the host-side dev flow with zero behavior
+   change. `--profile dev` adds source-mounted `api-dev`/`web-dev` (watch
+   mode, Vite HMR over host mounts; the dev proxy target is the env-seam
+   `API_PROXY_TARGET`, defaulting to the historical localhost value).
+   `--profile staging|prod` runs the built images plus a production
+   Keycloak (`start` mode — real migrations, no dev-mode shortcuts —
+   Postgres-backed via the one-shot `keycloak-db-init`, health-gated) and
+   the one-shot in-network `keycloak-bootstrap` (realm/clients/roles, no
+   demo users). The dev Keycloak is profile-gated so the production stack
+   never carries a dev-mode IdP with a default admin password on host
+   ports; production Keycloak is host-unexposed (browser OIDC + TLS belong
+   to the edge/LB — Phase 4). The full chain was smoke-verified:
+   browser → nginx → `/api` → API (health, `x-request-id` passthrough,
+   inbound `traceparent` continuing the trace through the proxy), realm
+   bootstrap in-network, telemetry-enabled API boot.
+5. **Secrets fail fast where they belong.** staging/prod require
+   `CORS_ORIGIN` + `KEYCLOAK_ADMIN_PASSWORD` via compose `:?` interpolation
+   (evaluated at parse time — it gates every compose command, so both are
+   documented in `.env.example` with dev values); the OTLP endpoint stays
+   mandatory in production via env.ts (ADR-012). No new secret defaults.
+6. **CI/CD + dependency hygiene.** `ci.yml`: typecheck + the hermetic suite
+   (PostgreSQL service container only — the suite starts its own OIDC
+   issuer per file, telemetry stays dormant, the limiter runs in-process) +
+   build, on every PR and main; gitleaks secret scanning (complements
+   GitHub native scanning on the public repo); CodeQL unchanged.
+   Dependabot: weekly, grouped minor/patch npm PRs; `@opentelemetry/*` and
+   `@fastify/otel` are IGNORED — the ADR-012 exact-pin set upgrades only as
+   deliberate, peer-matrix-validated phase work.
+7. **Phase 4 carry-forward:** TLS termination + LB routing for the
+   browser-facing Keycloak; VM deploy automation; the image-size
+   optimization from (1). pgbouncer remains deliberately deferred (§4:
+   postgres.js prepared statements + transaction-scoped advisory locks).
