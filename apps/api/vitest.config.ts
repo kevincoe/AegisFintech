@@ -22,6 +22,10 @@ export default defineConfig({
       // Empty/unset = legacy-only auth mode: the OIDC/JWKS path stays dormant
       // so the suite never needs a running Keycloak (ADR-011 strangler).
       KEYCLOAK_URL: '',
+      // Empty = telemetry disabled (ADR-012 12a): the dormant path is what the
+      // suite exercises, so it never needs a running OTLP collector — and a
+      // developer .env that enables telemetry cannot leak into the hermetic run.
+      OTEL_EXPORTER_OTLP_ENDPOINT: '',
     },
   },
 });

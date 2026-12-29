@@ -96,6 +96,35 @@ const EnvSchema = z.object({
   COMPLIANCE_HOLD_TTL_HOURS: z.coerce.number().int().min(1).default(24),
   // ADR-009: how often the transactional outbox relay publishes pending events.
   OUTBOX_RELAY_INTERVAL_MS: z.coerce.number().int().min(500).default(5_000),
+  // ==========================================================================
+  // ADR-012 (Phase 12a) — OpenTelemetry observability configuration.
+  //
+  // Failure behavior (ADR-012 §8): INVALID values crash boot (zod fail-fast);
+  // an ABSENT endpoint disables export in dev/test (one boot warning from
+  // core/telemetry.ts) but is a boot ERROR in production — telemetry is
+  // mandatory there, so the endpoint has no default in prod.
+  // ==========================================================================
+  OTEL_SERVICE_NAME: z.string().min(1).default('aegis-api'),
+  OTEL_EXPORTER_OTLP_ENDPOINT: isProduction
+    ? z.string().url('OTEL_EXPORTER_OTLP_ENDPOINT is mandatory in production (no default)')
+    : z
+        .union([z.literal(''), z.string().url()])
+        .optional()
+        .transform((value) => (value && value.length > 0 ? value : undefined)),
+  // Per-signal gates: the endpoint is the master switch; these disable a single
+  // signal. Both default ON when an endpoint is present. Invalid values crash.
+  OTEL_TRACES_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((value) => value === 'true'),
+  OTEL_METRICS_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((value) => value === 'true'),
+  // Head-sampling ratio, validated here (fail-fast). The sampler + money-path
+  // policy (ADR-012 §5) is wired in Phase 12f — 12a emits no spans, so the
+  // SDK default sampler stands for now.
+  OTEL_TRACES_SAMPLER_RATIO: z.coerce.number().min(0).max(1).default(1),
 });
 
 const parsed = EnvSchema.safeParse(process.env);

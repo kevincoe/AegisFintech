@@ -13,6 +13,10 @@ describe('Aegis FinTech — Real PostgreSQL Integration & Concurrency Suite', ()
   let userAToken = '';
   let userBToken = '';
   let userBEmail = '';
+  // ADR-013: a STAFF identity (realm role `compliance`) acts as the supervisory
+  // officer for the Gate 2 / Gate 4 controls. Customers must never set them up —
+  // a customer calling those endpoints now gets 403 (asserted in test 12).
+  let officerToken = '';
 
   const runSuffix = Date.now().toString().slice(-6);
 
@@ -407,11 +411,22 @@ describe('Aegis FinTech — Real PostgreSQL Integration & Concurrency Suite', ()
   });
 
   it('9. Enforces Gate 2 Restricted Securities Blackout (403) and Gate 3 Conservative Volatility Attestation (422 -> 201)', async () => {
+    // ADR-013: Gate 2 list management is staff-only. Mint a compliance officer
+    // (realm role) and JIT-provision them — the blackout is set up by staff, not
+    // by a customer (a customer calling this endpoint now gets 403: test 12).
+    officerToken = await ctx.mintToken({
+      sub: randomUUID(),
+      email: `officer.${runSuffix}@aegis.bank`,
+      name: 'Test Compliance Officer',
+      roles: ['compliance'],
+    });
+    await ctx.activate(officerToken);
+
     // Ensure VALE3 is active on Restricted Securities List (Gate 2)
-    await app.inject({
+    const restrictSetupRes = await app.inject({
       method: 'POST',
       url: '/api/compliance/restricted-securities',
-      headers: { authorization: `Bearer ${userAToken}` },
+      headers: { authorization: `Bearer ${officerToken}` },
       payload: {
         symbol: 'VALE3',
         restrictionType: 'RESTRICTED_ALL',
@@ -419,6 +434,7 @@ describe('Aegis FinTech — Real PostgreSQL Integration & Concurrency Suite', ()
         isActive: true,
       },
     });
+    expect(restrictSetupRes.statusCode).toBe(200);
 
     // Attempting to BUY restricted VALE3 must be hard-blocked by Gate 2 with 403 RESTRICTED_SECURITY
     const restrictedBuyRes = await app.inject({
@@ -538,12 +554,14 @@ describe('Aegis FinTech — Real PostgreSQL Integration & Concurrency Suite', ()
       heldOrder.totalGrossCents + heldOrder.feeCents
     );
 
-    // Compliance Officer (Alpha) APPROVES the held order -> Escrow unlocks, Ledger settles, status becomes FILLED!
+    // ADR-013: a STAFF compliance officer — not the order owner — APPROVES the
+    // held order -> Escrow unlocks, Ledger settles, status becomes FILLED. Beta
+    // owns the order; the officer is an independent user, so separation of duties holds.
     const approveRes = await app.inject({
       method: 'POST',
       url: `/api/compliance/overrides/${heldOrder.id}/resolve`,
       headers: {
-        authorization: `Bearer ${userAToken}`,
+        authorization: `Bearer ${officerToken}`,
         'idempotency-key': `override-approve-${runSuffix}`,
       },
       payload: {
@@ -578,7 +596,7 @@ describe('Aegis FinTech — Real PostgreSQL Integration & Concurrency Suite', ()
       method: 'POST',
       url: `/api/compliance/overrides/${secondHeldOrder.id}/resolve`,
       headers: {
-        authorization: `Bearer ${userAToken}`,
+        authorization: `Bearer ${officerToken}`,
         'idempotency-key': `override-reject-${runSuffix}`,
       },
       payload: {
@@ -627,5 +645,74 @@ describe('Aegis FinTech — Real PostgreSQL Integration & Concurrency Suite', ()
       WHERE length(record_hash) = 64
     `)) as unknown as Array<{ count: number }>;
     expect(Number(auditCountRows[0]?.count ?? 0)).toBeGreaterThanOrEqual(6);
+  });
+
+  it('12. Enforces staff-only compliance controls & separation of duties (ADR-013)', async () => {
+    // A customer must NOT manage the GLOBAL Gate 2 restricted-securities list —
+    // it blocks every customer's trading, so only staff may add or lift it.
+    const custRestrictRes = await app.inject({
+      method: 'POST',
+      url: '/api/compliance/restricted-securities',
+      headers: { authorization: `Bearer ${userAToken}` },
+      payload: {
+        symbol: 'PETR4',
+        restrictionType: 'RESTRICTED_ALL',
+        reason: 'MNPI_INSIDER',
+        isActive: true,
+      },
+    });
+    expect(custRestrictRes.statusCode).toBe(403);
+
+    // A customer must NOT resolve a supervisory compliance override. The role
+    // gate runs in the preHandler (before the handler), so any order id is
+    // refused with 403 — the customer never reaches settlement logic.
+    const custResolveRes = await app.inject({
+      method: 'POST',
+      url: `/api/compliance/overrides/${randomUUID()}/resolve`,
+      headers: {
+        authorization: `Bearer ${userAToken}`,
+        'idempotency-key': `cust-resolve-${runSuffix}`,
+      },
+      payload: { action: 'APPROVE', rationale: 'A customer must not self-approve.' },
+    });
+    expect(custResolveRes.statusCode).toBe(403);
+
+    // Separation of duties: a STAFF officer who OWNS a held order may not
+    // resolve their own override. Size the order from the live quote (like
+    // test 10) so it breaches the officer's 25% concentration cap -> Gate 4 hold.
+    const [itub4] = (await db.execute(sql`
+      SELECT current_price_cents FROM assets WHERE symbol = 'ITUB4'
+    `)) as unknown as Array<{ current_price_cents: number | string }>;
+    const selfHoldQty = Math.max(1, Math.floor(1_800_000 / Number(itub4!.current_price_cents)));
+    const selfHoldRes = await app.inject({
+      method: 'POST',
+      url: '/api/trading/orders',
+      headers: {
+        authorization: `Bearer ${officerToken}`,
+        'idempotency-key': `officer-self-hold-${runSuffix}`,
+      },
+      payload: {
+        symbol: 'ITUB4',
+        side: 'BUY',
+        orderType: 'MARKET',
+        quantity: selfHoldQty,
+      },
+    });
+    expect(selfHoldRes.statusCode).toBe(201);
+    expect(selfHoldRes.json().order.status).toBe('PENDING_COMPLIANCE_APPROVAL');
+
+    // The officer passes the role gate (they ARE compliance) but is blocked by
+    // separation of duties: they may not settle an order they own.
+    const selfResolveRes = await app.inject({
+      method: 'POST',
+      url: `/api/compliance/overrides/${selfHoldRes.json().order.id}/resolve`,
+      headers: {
+        authorization: `Bearer ${officerToken}`,
+        'idempotency-key': `officer-self-resolve-${runSuffix}`,
+      },
+      payload: { action: 'APPROVE', rationale: 'An officer must not approve their own order.' },
+    });
+    expect(selfResolveRes.statusCode).toBe(403);
+    expect(selfResolveRes.json().error.code).toBe('FORBIDDEN');
   });
 });
