@@ -31,11 +31,16 @@ updates:
     schedule:
       interval: weekly
 
-  # Base images — Dockerfiles and the compose service images.
-  - package-ecosystem: docker
-    directory: "/"
-    schedule:
-      interval: weekly
+  # Base images — Dockerfiles only.
+  #
+  # The compose service images (postgres / redis / keycloak / the node
+  # bootstrap service) are DELIBERATELY PINNED infrastructure, like the OTel
+  # set above: a postgres major is a data migration, a Keycloak bump is a
+  # realm-migration risk, and neither should ever arrive as an automated PR.
+  # Infra upgrades happen as deliberate, tested phase work (the "/" docker
+  # entry that covered compose was removed for this reason — it also silenced
+  # a failing weekly Dependabot job). When the node LTS migration lands, the
+  # compose bootstrap image moves with the Dockerfiles in the same PR.
   - package-ecosystem: docker
     directory: "/apps/api"
     schedule:
