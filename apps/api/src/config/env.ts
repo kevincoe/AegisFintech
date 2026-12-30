@@ -137,11 +137,56 @@ const EnvSchema = z.object({
   // policy (ADR-012 §5) is wired in Phase 12f — 12a emits no spans, so the
   // SDK default sampler stands for now.
   OTEL_TRACES_SAMPLER_RATIO: z.coerce.number().min(0).max(1).default(1),
+  // ==========================================================================
+  // ADR-014 (Phase 2a) — Money rail + market data feed provider seams.
+  //
+  // simulated = default (internal ledger settlement / random-walk engine).
+  // psp-sandbox / rest = external provider seams: config-selectable only when
+  // keys exist (ADR-010 §1) — the post-parse guard below fail-fasts at boot
+  // when a provider is selected without credentials. Going live is a
+  // configuration + contract-test exercise, not a rewrite.
+  // ==========================================================================
+  RAIL_PROVIDER: z.enum(['simulated', 'psp-sandbox']).default('simulated'),
+  RAIL_PSP_BASE_URL: z
+    .union([z.literal(''), z.url()])
+    .optional()
+    .transform((value) => (value && value.length > 0 ? value : undefined)),
+  RAIL_PSP_API_KEY: z.string().min(1).optional(),
+  MARKET_FEED_PROVIDER: z.enum(['simulated', 'rest']).default('simulated'),
+  MARKET_FEED_BASE_URL: z
+    .union([z.literal(''), z.url()])
+    .optional()
+    .transform((value) => (value && value.length > 0 ? value : undefined)),
+  MARKET_FEED_API_KEY: z.string().min(1).optional(),
 });
 
 const parsed = EnvSchema.safeParse(process.env);
 if (!parsed.success) {
   console.error('❌ Invalid environment configuration:', parsed.error.flatten().fieldErrors);
+  process.exit(1);
+}
+
+// ADR-014 (Phase 2a): provider seams are config-selectable only when keys
+// exist (ADR-010 §1) — selecting one without credentials crashes boot instead
+// of failing on the first request.
+if (
+  parsed.data.RAIL_PROVIDER === 'psp-sandbox' &&
+  (!parsed.data.RAIL_PSP_BASE_URL || !parsed.data.RAIL_PSP_API_KEY)
+) {
+  console.error(
+    '❌ RAIL_PROVIDER=psp-sandbox requires RAIL_PSP_BASE_URL + RAIL_PSP_API_KEY ' +
+      '(ADR-010 §1: PSP seams are config-selectable only when keys exist).'
+  );
+  process.exit(1);
+}
+if (
+  parsed.data.MARKET_FEED_PROVIDER === 'rest' &&
+  (!parsed.data.MARKET_FEED_BASE_URL || !parsed.data.MARKET_FEED_API_KEY)
+) {
+  console.error(
+    '❌ MARKET_FEED_PROVIDER=rest requires MARKET_FEED_BASE_URL + MARKET_FEED_API_KEY ' +
+      '(ADR-010 §1: feed seams are config-selectable only when keys exist).'
+  );
   process.exit(1);
 }
 

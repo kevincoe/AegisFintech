@@ -18,6 +18,7 @@ import { tradingRoutes } from './modules/trading/routes.js';
 import { crmRoutes } from './modules/crm/routes.js';
 import { ledgerRoutes } from './modules/ledger/routes.js';
 import { opsRoutes } from './modules/ops/routes.js';
+import { pixRoutes } from './modules/pix/routes.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -173,6 +174,7 @@ export async function buildApp(options?: { logger?: boolean }): Promise<FastifyI
   await app.register(crmRoutes);
   await app.register(ledgerRoutes);
   await app.register(opsRoutes);
+  await app.register(pixRoutes);
 
   return app;
 }

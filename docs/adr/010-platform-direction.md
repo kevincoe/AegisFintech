@@ -135,6 +135,10 @@ production path ADR-008 enumerated):
    alerting + runbooks, ledger partitioning, dependency governance.
    (ADR-015.)
 
+*Numbering note (ADR-014 amendment): Phase 2 records land in ADR-014 (banking
+core productionization); the Phase 3/4 ADRs above shift to ADR-015 and
+ADR-016 respectively.*
+
 Each phase ships green (`typecheck` + full suite + smoke), with an ADR and
 updated docs — the cadence that carried the hardening program.
 

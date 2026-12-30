@@ -544,3 +544,30 @@ export const outboxEvents = pgTable(
   },
   (table) => [index('outbox_events_created_idx').on(table.createdAt)]
 );
+
+// ============================================================================
+// 16. PIX Keys (ADR-014 Phase 2a — money-rail addressing)
+// ============================================================================
+export const pixKeys = pgTable(
+  'pix_keys',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    // Account the key resolves to. NULL = the user's default BRL checking.
+    accountId: uuid('account_id').references(() => accounts.id, { onDelete: 'set null' }),
+    keyType: varchar('key_type', { length: 16 }).notNull(), // 'CPF' | 'EMAIL' | 'PHONE' | 'EVP'
+    // Normalized value: CPF digits-only, email lowercase, phone E.164-style
+    // (+55DDDnumber), EVP a UUID. Globally unique per value (BACEN rule: one
+    // key, one owner) — deactivation via status preserves ownership history.
+    keyValue: varchar('key_value', { length: 77 }).notNull(),
+    status: varchar('status', { length: 16 }).notNull().default('ACTIVE'), // 'ACTIVE' | 'INACTIVE'
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('pix_keys_value_idx').on(table.keyValue),
+    index('pix_keys_user_id_idx').on(table.userId),
+  ]
+);
