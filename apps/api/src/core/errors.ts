@@ -22,6 +22,11 @@ export type ErrorCode =
   | 'SUITABILITY_EXPIRED'
   | 'SUITABILITY_ATTESTATION_REQUIRED'
   | 'RATE_LIMITED'
+  // ADR-014 (Phase 2a): upstream provider failures (money rail / market feed
+  // seams) — the external dependency is down or returned garbage; never the
+  // caller's fault, never retryable by the client. 502.
+  | 'RAIL_UNAVAILABLE'
+  | 'FEED_UNAVAILABLE'
   | 'INTERNAL_ERROR';
 
 /**

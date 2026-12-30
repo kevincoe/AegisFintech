@@ -233,3 +233,29 @@ export const ResolveComplianceOverrideInputSchema = z.object({
     .max(500),
 });
 export type ResolveComplianceOverrideInput = z.infer<typeof ResolveComplianceOverrideInputSchema>;
+
+// ============================================================================
+// 6. PIX / Money Rail Schemas (ADR-014 Phase 2a — instant-payment addressing)
+// ============================================================================
+
+/** PIX key types (BACEN): CPF, e-mail, phone number, and EVP (random key). */
+export const PIX_KEY_TYPES = ['CPF', 'EMAIL', 'PHONE', 'EVP'] as const;
+export type PixKeyType = (typeof PIX_KEY_TYPES)[number];
+
+export const RegisterPixKeyInputSchema = z.object({
+  // Omit to auto-detect the type from the value's shape. EVP keys are
+  // server-generated: when keyType is EVP and no value is supplied, a random
+  // UUID key is minted. Value validation (CPF checksum, phone/EVP shapes)
+  // lives in the API domain layer (apps/api/src/domain/rail/pix-keys.ts).
+  keyType: z.enum(PIX_KEY_TYPES).optional(),
+  keyValue: z.string().trim().min(3).max(77).optional(),
+  // Bind the key to a specific account; omitted = the user's default BRL
+  // checking account at resolution time.
+  accountId: z.string().uuid().optional(),
+});
+export type RegisterPixKeyInput = z.infer<typeof RegisterPixKeyInputSchema>;
+
+export const PixResolveInputSchema = z.object({
+  key: z.string().trim().min(3).max(77),
+});
+export type PixResolveInput = z.infer<typeof PixResolveInputSchema>;

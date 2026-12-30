@@ -1,12 +1,13 @@
 import type { FastifyInstance } from 'fastify';
-import { and, eq, or } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { BillPaymentInputSchema, P2PTransferInputSchema } from '@aegis/shared';
-import { accounts, users } from '../../db/schema.js';
+import { accounts } from '../../db/schema.js';
 import { AppError } from '../../core/errors.js';
 import { requireAuth } from '../../core/auth.js';
 import { executeIdempotent } from '../../core/idempotency.js';
 import { postLedgerTransaction } from '../../domain/ledger/post-ledger-transaction.js';
 import { getOrCreateSystemAccount } from '../../domain/ledger/system-accounts.js';
+import { getRailAdapter } from '../../domain/rail/factory.js';
 
 export async function transferRoutes(app: FastifyInstance): Promise<void> {
   /**
@@ -15,15 +16,21 @@ export async function transferRoutes(app: FastifyInstance): Promise<void> {
    *
    * ENGINEERING GUARANTEES (ADR-002 & ADR-003):
    * 1. Requires `Idempotency-Key` header — safe against network retries.
-   * 2. Resolves sender and recipient accounts for the requested currency.
-   * 3. Delegates to `postLedgerTransaction` which sorts account IDs (`ORDER BY id ASC`),
-   *    acquires `SELECT ... FOR UPDATE` row locks (preventing double-spend & deadlocks),
-   *    and writes balanced DEBIT + CREDIT entries.
+   * 2. Resolves sender and recipient through the configured MONEY RAIL
+   *    adapter (ADR-014 Phase 2a): PIX key, e-mail, document, or account
+   *    number — the rail is provider-agnostic (simulated ledger settlement
+   *    by default; PSP seams configurable per ADR-010 §1).
+   * 3. Settlement runs inside `postLedgerTransaction` (via the rail), which
+   *    sorts account IDs (`ORDER BY id ASC`), acquires `SELECT ... FOR UPDATE`
+   *    row locks (preventing double-spend & deadlocks), and writes balanced
+   *    DEBIT + CREDIT entries. The atomicity + idempotency context stays at
+   *    the route level — guarantees never move under the adapter.
    */
   app.post('/api/transfers/p2p', { preHandler: [requireAuth] }, async (request, reply) => {
     const userId = request.authUser!.id;
     const body = P2PTransferInputSchema.parse(request.body);
     const idempotencyKey = request.headers['idempotency-key'] as string | undefined;
+    const rail = getRailAdapter();
 
     const result = await executeIdempotent({
       userId,
@@ -33,6 +40,7 @@ export async function transferRoutes(app: FastifyInstance): Promise<void> {
       statusCode: 201,
       handler: async (tx) => {
         // 1. Find sender's checking account for the requested currency
+        //    (user context — not a rail concern).
         const [senderAccount] = await tx
           .select()
           .from(accounts)
@@ -53,65 +61,14 @@ export async function transferRoutes(app: FastifyInstance): Promise<void> {
           );
         }
 
-        // 2. Resolve recipient by email, document number, or accountNumber
-        const identifier = body.recipientIdentifier.trim().toLowerCase();
-        let recipientAccount: typeof senderAccount | undefined;
-        let recipientName = body.recipientIdentifier;
+        // 2. Resolve the recipient through the rail (PIX key / e-mail /
+        //    document / account number).
+        const resolution = await rail.resolveAddress({
+          identifier: body.recipientIdentifier,
+          currency: body.currency,
+        });
 
-        const [matchedUser] = await tx
-          .select()
-          .from(users)
-          .where(
-            or(
-              eq(users.email, identifier),
-              eq(users.documentNumber, body.recipientIdentifier.trim())
-            )
-          )
-          .limit(1);
-
-        if (matchedUser) {
-          recipientName = matchedUser.name;
-          const [acc] = await tx
-            .select()
-            .from(accounts)
-            .where(
-              and(
-                eq(accounts.userId, matchedUser.id),
-                eq(accounts.currency, body.currency),
-                eq(accounts.accountType, 'CHECKING')
-              )
-            )
-            .limit(1);
-          recipientAccount = acc;
-        } else {
-          // Try lookup by account_number (e.g. "1002-1")
-          const [acc] = await tx
-            .select()
-            .from(accounts)
-            .where(
-              and(
-                eq(accounts.accountNumber, body.recipientIdentifier.trim()),
-                eq(accounts.currency, body.currency),
-                eq(accounts.accountType, 'CHECKING')
-              )
-            )
-            .limit(1);
-          recipientAccount = acc;
-          if (acc?.userId) {
-            const [u] = await tx.select().from(users).where(eq(users.id, acc.userId)).limit(1);
-            if (u) recipientName = u.name;
-          }
-        }
-
-        if (!recipientAccount) {
-          throw new AppError(
-            'NOT_FOUND',
-            `Recipient "${body.recipientIdentifier}" not found with an active ${body.currency} account.`,
-            404
-          );
-        }
-
-        if (recipientAccount.id === senderAccount.id) {
+        if (resolution.accountId === senderAccount.id) {
           throw new AppError(
             'SELF_TRANSFER_NOT_ALLOWED',
             'Cannot transfer funds to the same source account.',
@@ -119,44 +76,58 @@ export async function transferRoutes(app: FastifyInstance): Promise<void> {
           );
         }
 
-        // 3. Execute atomic Double-Entry Ledger transfer with sorted SELECT FOR UPDATE locks
-        const receipt = await postLedgerTransaction(tx, {
-          idempotencyKey,
-          category: 'TRANSFER',
-          description: `${body.description || 'Pix Transfer'} to ${recipientName}`,
-          metadata: {
-            senderUserId: userId,
-            recipientAccountId: recipientAccount.id,
-            recipientAccountNumber: recipientAccount.accountNumber,
-            recipientName,
+        // 3. Settle through the rail inside this transactional context —
+        //    the simulated rail posts the atomic double-entry transfer with
+        //    sorted SELECT FOR UPDATE locks (ADR-002/003 guarantees intact).
+        const receipt = await rail.settle(
+          {
+            fromAccountId: senderAccount.id,
+            to: resolution,
+            amountCents: body.amountCents,
+            currency: body.currency,
+            description: `${body.description || 'Pix Transfer'} to ${resolution.holderName}`,
+            idempotencyKey,
+            metadata: {
+              senderUserId: userId,
+              recipientAccountId: resolution.accountId,
+              recipientAccountNumber: resolution.accountNumber,
+              recipientName: resolution.holderName,
+            },
           },
-          postings: [
-            {
-              accountId: senderAccount.id,
-              direction: 'DEBIT',
-              amountCents: body.amountCents,
+          { tx }
+        );
+
+        if (!receipt.settled) {
+          // PSP rail: async submission — the ledger effect lands when the rail
+          // confirms (go-live flow; the simulated rail always settles).
+          return {
+            transfer: {
+              transactionId: receipt.externalId,
+              recipientName: resolution.holderName,
+              recipientAccountNumber: resolution.accountNumber,
               currency: body.currency,
-            },
-            {
-              accountId: recipientAccount.id,
-              direction: 'CREDIT',
               amountCents: body.amountCents,
-              currency: body.currency,
+              description: body.description || 'Pix Transfer',
+              status: receipt.status,
             },
-          ],
-        });
+          };
+        }
+
+        // Strip the discriminated-union flag so `ledgerReceipt` keeps its
+        // exact pre-seam shape (behavior-neutral response contract).
+        const { settled: _settled, ...ledgerReceipt } = receipt;
 
         return {
           transfer: {
             transactionId: receipt.transactionId,
-            recipientName,
-            recipientAccountNumber: recipientAccount.accountNumber,
+            recipientName: resolution.holderName,
+            recipientAccountNumber: resolution.accountNumber,
             currency: body.currency,
             amountCents: body.amountCents,
             description: receipt.description,
             createdAt: receipt.createdAt,
           },
-          ledgerReceipt: receipt,
+          ledgerReceipt,
         };
       },
     });

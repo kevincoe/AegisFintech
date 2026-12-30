@@ -515,6 +515,23 @@ CREATE TRIGGER ledger_entries_no_delete BEFORE DELETE ON ledger_entries
       published_at TIMESTAMPTZ
     );
     CREATE INDEX IF NOT EXISTS outbox_events_unpublished_idx ON outbox_events (created_at) WHERE published_at IS NULL;
+
+    -- ADR-014 Phase 2a: PIX keys (money-rail addressing). Globally unique per
+    -- key_value (BACEN rule: one key, one owner); deactivation via status
+    -- preserves ownership history. New table => CREATE IF NOT EXISTS suffices
+    -- (no ALTER section needed).
+    CREATE TABLE IF NOT EXISTS pix_keys (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      account_id UUID REFERENCES accounts(id) ON DELETE SET NULL,
+      key_type VARCHAR(16) NOT NULL,
+      key_value VARCHAR(77) NOT NULL,
+      status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS pix_keys_value_idx ON pix_keys (key_value);
+    CREATE INDEX IF NOT EXISTS pix_keys_user_id_idx ON pix_keys (user_id);
   `);
 
   // ADR-007: compliance hold expiry + guarded order state machine history
