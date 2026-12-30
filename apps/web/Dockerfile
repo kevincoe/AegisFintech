@@ -17,7 +17,7 @@
 #   (compose dev profile additionally builds the `dev` target for Vite HMR)
 
 # ---------- Stage 1: dependency install + static build ----------
-FROM node:24-slim AS build
+FROM node:26-slim AS build
 WORKDIR /repo
 
 # Build-time OIDC client config (baked into the bundle — Vite semantics).
