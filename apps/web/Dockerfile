@@ -53,7 +53,7 @@ EXPOSE 5173
 CMD ["npx", "vite", "--port", "5173", "--host", "0.0.0.0"]
 
 # ---------- Stage 2: nginx runtime ----------
-FROM nginx:1.29-alpine AS runtime
+FROM nginx:1.31-alpine AS runtime
 
 # SPA + same-origin /api proxy + security headers + SSE-friendly buffering.
 COPY infra/docker/nginx.conf /etc/nginx/conf.d/default.conf
