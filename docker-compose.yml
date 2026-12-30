@@ -141,7 +141,7 @@ services:
   # network — the same script `npm run kc:bootstrap` runs from a checkout,
   # aimed at the in-network production Keycloak. No host exposure needed.
   keycloak-bootstrap:
-    image: node:24-slim
+    image: node:26-slim
     container_name: aegis_fintech_keycloak_bootstrap
     profiles: ["staging", "prod"]
     restart: "no"

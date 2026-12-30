@@ -5,7 +5,9 @@ name: CI
 # github-actions ecosystem maintains the pins (see .github/dependabot.yml).
 #
 # ADR-010 §4 / AGENTS.md §3 (Definition of Done): typecheck + full suite +
-# build on every PR and on main. The suite is hermetic by design (ADR-011 /
+# build on every PR and on main, PLUS image build validation (the `docker-build`
+# job — base-image PRs get real signal on the images themselves). The suite is
+# hermetic by design (ADR-011 /
 # ADR-012): tests start their own OIDC issuer per file, telemetry stays
 # dormant, and the rate limiter runs in-process — only PostgreSQL is needed
 # as a service container.
@@ -51,12 +53,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 26 # Node 26 LTS — aligned with the Dockerfile base images and .nvmrc
           cache: npm
       - run: npm ci
       - run: npm run typecheck
       - run: npx vitest run --root apps/api
       - run: npm run build
+
+  docker-build:
+    name: docker image build validation
+    runs-on: ubuntu-latest
+    # The quality job validates code; THIS validates the images — Dependabot's
+    # base-image PRs otherwise get no CI signal on the images themselves (the
+    # node-24->26 skew shipped once already because of this blind spot).
+    # Plain `docker build`: docker is preinstalled on the runner, and no extra
+    # action pins need maintaining.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build API image
+        run: docker build -f apps/api/Dockerfile -t aegis-api:ci .
+      - name: Build web image
+        run: docker build -f apps/web/Dockerfile -t aegis-web:ci .
 
   secret-scan:
     name: secret scan (gitleaks)
